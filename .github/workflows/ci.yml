@@ -4,7 +4,13 @@ name: CI
 on:
   push:
     branches: [ main ]
+    paths-ignore:
+      - 'rust/**'
+      - '.github/workflows/rust.yml'
   pull_request:
+    paths-ignore:
+      - 'rust/**'
+      - '.github/workflows/rust.yml'
 
 jobs:
   build:

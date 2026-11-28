@@ -112,3 +112,9 @@ docs/               guías para desarrolladores
 - El instalador no está firmado digitalmente (ver "Firma digital"): Windows SmartScreen puede mostrar un aviso al ejecutarlo.
 - Velin necesita la carpeta `Assets\` junto al `.exe`: sin ella no hay fuentes, temas, idiomas ni sonidos.
 - Para activar el login de Microsoft en un fork: [LOGIN_MICROSOFT_FORKS.md](LOGIN_MICROSOFT_FORKS.md).
+
+## Rust (2.0, en desarrollo)
+
+La reescritura en Rust vive en `rust/` y **no se compila en la PC**: lo hace GitHub Actions (workflow *Rust*, `.github/workflows/rust.yml`),
+que corre `cargo check`, las pruebas del núcleo y arma el prototipo como artefacto descargable. Detalles en `rust/README.md`.
+La versión 1.x en C# no cambia: `ci.yml` ignora los cambios que solo tocan `rust/`.

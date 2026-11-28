@@ -1,0 +1,137 @@
+// Prototipo de la ventana principal de Velin 2.0. Todos los colores y textos vienen de afuera (los temas y los idiomas son los
+// mismos .json de la versión en C#); acá solo está la forma.
+
+component MenuButton inherits Rectangle {
+    in property <string> label;
+    in property <color> fill;
+    in property <color> fg;
+    in property <length> text-size: 13px;
+    callback clicked();
+
+    height: 34px;
+    border-radius: 4px;
+    background: touch.has-hover ? root.fill.brighter(0.15) : root.fill;
+
+    Text {
+        width: parent.width;
+        height: parent.height;
+        text: root.label;
+        color: root.fg;
+        font-size: root.text-size;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    touch := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+export component MainWindow inherits Window {
+    title: "Velin 2.0 · prototipo (Slint)";
+    preferred-width: 660px;
+    preferred-height: 530px;
+    min-width: 660px;
+    min-height: 530px;
+    background: root.bg-color;
+
+    // Colores del tema.
+    in property <color> bg-color: #3B2714;
+    in property <color> panel-color: #5A3D22;
+    in property <color> text-color: #F0E1C0;
+    in property <color> accent-color: #B98A4F;
+    in property <color> accent-text-color: #2A1A0D;
+    in property <color> input-bg: #E8D9B5;
+    in property <color> input-text: #3D2914;
+
+    // Textos del idioma.
+    in property <string> t-new: "Nueva instancia";
+    in property <string> t-play: "Jugar";
+    in property <string> t-mods: "Mods";
+    in property <string> t-modpacks: "Modpacks";
+    in property <string> t-content: "Contenido";
+    in property <string> t-open-folder: "Abrir carpeta de la instancia";
+    in property <string> t-vault: "Vault";
+    in property <string> t-settings: "Ajustes";
+    in property <string> t-accounts: "Cuentas";
+    in property <string> status-text: "";
+
+    in property <[string]> instances;
+    in-out property <int> selected: 0;
+    callback play(int);
+
+    // Lista de instancias.
+    Rectangle {
+        x: 12px;
+        y: 12px;
+        width: 300px;
+        height: 470px;
+        background: root.input-bg;
+        border-radius: 4px;
+        clip: true;
+
+        Flickable {
+            width: parent.width;
+            height: parent.height;
+            viewport-height: root.instances.length * 46px;
+
+            for item[i] in root.instances : Rectangle {
+                x: 0px;
+                y: i * 46px;
+                width: 300px;
+                height: 46px;
+                background: i == root.selected ? root.accent-color : (row.has-hover ? #00000018 : transparent);
+
+                Text {
+                    x: 10px;
+                    width: parent.width - 20px;
+                    height: parent.height;
+                    text: item;
+                    color: i == root.selected ? root.accent-text-color : root.input-text;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                }
+
+                row := TouchArea {
+                    clicked => { root.selected = i; }
+                }
+            }
+        }
+    }
+
+    // Botones.
+    VerticalLayout {
+        x: 330px;
+        y: 12px;
+        width: 300px;
+        spacing: 8px;
+        alignment: start;
+
+        MenuButton { label: root.t-play; fill: root.accent-color; fg: root.accent-text-color; height: 48px; text-size: 16px; clicked => { root.play(root.selected); } }
+        HorizontalLayout {
+            spacing: 6px;
+            MenuButton { label: root.t-mods; fill: root.panel-color; fg: root.text-color; }
+            MenuButton { label: root.t-modpacks; fill: root.panel-color; fg: root.text-color; }
+        }
+        MenuButton { label: root.t-content; fill: root.panel-color; fg: root.text-color; }
+        MenuButton { label: root.t-open-folder; fill: root.panel-color; fg: root.text-color; }
+        HorizontalLayout {
+            spacing: 6px;
+            MenuButton { label: root.t-vault; fill: root.panel-color; fg: root.text-color; }
+            MenuButton { label: root.t-settings; fill: root.panel-color; fg: root.text-color; }
+            MenuButton { label: root.t-accounts; fill: root.panel-color; fg: root.text-color; }
+        }
+    }
+
+    Text {
+        x: 12px;
+        y: 492px;
+        width: 636px;
+        height: 28px;
+        text: root.status-text;
+        color: root.text-color;
+        font-size: 11px;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+}

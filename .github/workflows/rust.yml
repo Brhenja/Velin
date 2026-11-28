@@ -1,0 +1,73 @@
+# Velin 2.0 (Rust): compila y prueba lo que hay en rust/, y arma el prototipo para descargarlo y medirlo.
+# Se ejecuta solo cuando cambia algo de rust/ (o los idiomas/temas que comparte con la versión en C#), o a mano desde Actions.
+name: Rust
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'rust/**'
+      - 'Velin/Assets/Lang/**'
+      - 'Velin/Assets/Themes/**'
+      - '.github/workflows/rust.yml'
+  pull_request:
+    paths:
+      - 'rust/**'
+      - 'Velin/Assets/Lang/**'
+      - 'Velin/Assets/Themes/**'
+  workflow_dispatch:
+
+jobs:
+  check:
+    name: Compilar y probar
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+
+      # Primero lo más rápido: si hay errores de compilación, se ven acá con mensajes cortos.
+      - name: cargo check
+        working-directory: rust
+        run: cargo check --workspace --all-targets --message-format short
+
+      - name: Pruebas del núcleo
+        working-directory: rust
+        run: cargo test -p velin-core
+
+  prototype:
+    name: Prototipo Slint (para medir)
+    needs: check
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+
+      - name: Compilar (release)
+        working-directory: rust
+        run: cargo build --release -p proto-slint
+
+      - name: Armar la carpeta del prototipo
+        shell: pwsh
+        run: |
+          $out = 'proto-slint-dist'
+          New-Item -ItemType Directory -Force -Path "$out/Assets" | Out-Null
+          Copy-Item rust/target/release/proto-slint.exe $out/
+          Copy-Item Velin/Assets/Lang "$out/Assets/Lang" -Recurse
+          Copy-Item Velin/Assets/Themes "$out/Assets/Themes" -Recurse
+          $kb = [math]::Round((Get-Item "$out/proto-slint.exe").Length / 1KB)
+          "### proto-slint.exe: $kb KB" | Out-File -Append -FilePath $env:GITHUB_STEP_SUMMARY
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: proto-slint
+          path: proto-slint-dist

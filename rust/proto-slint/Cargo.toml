@@ -1,0 +1,14 @@
+[package]
+name = "proto-slint"
+version = "0.1.0"
+edition = "2021"
+description = "Prototipo de la ventana principal de Velin 2.0 con Slint (renderizador por software), para medir RAM y tamaño."
+build = "build.rs"
+
+[dependencies]
+velin-core = { path = "../velin-core" }
+# Solo el renderizador por software (se dibuja con la CPU: no reserva memoria de video ni depende de los drivers).
+slint = { version = "1", default-features = false, features = ["std", "backend-winit", "renderer-software", "compat-1-2"] }
+
+[build-dependencies]
+slint-build = "1"

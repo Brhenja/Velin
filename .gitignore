@@ -1,6 +1,7 @@
 # Compilación
 bin/
 obj/
+target/
 publish/
 dist/
 installer/Output/
