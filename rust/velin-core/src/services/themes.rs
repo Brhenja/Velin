@@ -98,7 +98,7 @@ mod tests {
     fn los_temas_del_usuario_se_suman_y_los_rotos_se_ignoran() {
         let paths = Paths::new(temp_dir("themes-usuario"));
         fs::create_dir_all(paths.user_themes_dir()).unwrap();
-        fs::write(paths.user_themes_dir().join("mio.json"), r#"{"Name":"Mío","Accent":"#FF0000"}"#).unwrap();
+        fs::write(paths.user_themes_dir().join("mio.json"), r##"{"Name":"Mío","Accent":"#FF0000"}"##).unwrap();
         fs::write(paths.user_themes_dir().join("roto.json"), "{ no es json").unwrap();
         fs::write(paths.user_themes_dir().join("sin-nombre.json"), r#"{"Name":"  "}"#).unwrap();
         let all = load_all(&paths);
