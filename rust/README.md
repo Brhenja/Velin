@@ -11,7 +11,13 @@ No hace falta compilar nada en la PC: todo se compila y se prueba en GitHub Acti
 | Carpeta | Qué es |
 |---|---|
 | `velin-core/` | El núcleo sin pantallas (equivalente a `Velin.Core` en C#). Modelos, ajustes, idiomas, temas, instancias. |
-| `proto-slint/` | Prototipo de la ventana principal con **Slint** (renderizador por software), para medir RAM y tamaño antes de elegir el toolkit. |
+| `velin-ui/` | La **interfaz propia** de Velin: colores, formas (bordes redondeados, degradados), texto (`fontdue`) y widgets (botón, lista). No sabe nada del sistema operativo: dibuja sobre un búfer de píxeles y recibe eventos ya traducidos. |
+| `proto-propio/` | Prototipo de la ventana principal con la interfaz propia: ventana con `winit` y píxeles por software con `softbuffer` (sin GPU). Su pantalla es una biblioteca que se prueba sin abrir ventanas. |
+| `proto-slint/` | Prototipo con **Slint** (renderizador por software). Quedó como plan B y como punto de comparación (medido: ~1,3 a 7,5 MB de RAM, `.exe` de 7,1 MB). |
+
+**Portabilidad a Linux:** `velin-core` y `velin-ui` no tienen nada de Windows (el workflow las prueba también en Ubuntu). Lo único que cambia entre sistemas es la capa de ventana (`winit` ya cubre Windows, X11 y Wayland) y cosas puntuales como dónde buscar una fuente del sistema o cómo cifrar los tokens.
+
+Todo se dibuja por software en un solo búfer (el de la ventana), así que el consumo de memoria es el mínimo posible.
 
 El núcleo tiene pocas dependencias a propósito (`serde`, `serde_json`, `ureq` para la red y `sha1`): menos tiempo de compilación y un ejecutable más chico.
 
@@ -22,12 +28,12 @@ El núcleo tiene pocas dependencias a propósito (`serde`, `serde_json`, `ureq` 
 2. Si algo falla, se pega el error de la pestaña **Actions** en el chat y se corrige.
 3. También se puede correr a mano: pestaña **Actions → Rust → Run workflow**.
 
-## Medir el prototipo
+## Medir los prototipos
 
-1. Abrí la corrida terminada del workflow **Rust** en Actions y bajá el artefacto **proto-slint** (un zip).
-2. Descomprimilo y abrí `proto-slint.exe` (la carpeta `Assets` tiene que quedar al lado).
-3. Anotá, en el **Administrador de tareas → Detalles** (columna *Memoria (conjunto de trabajo privado)*), la memoria con la ventana abierta y en reposo.
-4. El tamaño del `.exe` figura en el resumen de la corrida (*proto-slint.exe: N KB*).
+1. Abrí la corrida terminada del workflow **Rust** en Actions y bajá los artefactos **proto-propio** y **proto-slint** (un zip cada uno).
+2. Descomprimilos y abrí `proto-propio.exe` / `proto-slint.exe` (la carpeta `Assets` tiene que quedar al lado).
+3. Anotá, en el **Administrador de tareas → Detalles**, la memoria con la ventana abierta y en reposo. Conviene mirar *Tamaño de confirmación* además del conjunto de trabajo privado: Windows recorta el segundo y cambia mucho.
+4. El tamaño de cada `.exe` figura en el resumen de la corrida (*proto-propio.exe: N KB*).
 5. Si ponés una carpeta `data\` al lado del `.exe` (por ejemplo la de tu Velin en C#), el prototipo lee `settings.json`, el tema, el idioma y las instancias reales.
 
 ## Estado del port
@@ -50,4 +56,6 @@ Lo que sigue (por tandas, cada una se verifica en Actions antes de pasar a la si
 - [ ] Mods, modpacks, contenido (`ModManager`, `ContentSources`, `ModpackImporter`...)
 - [ ] Lanzamiento del juego (`GameLauncher`, argumentos de JVM)
 - [ ] Cuentas y login de Microsoft (cifrado de tokens: DPAPI en Windows)
-- [ ] Interfaz completa con el toolkit elegido
+- [x] Interfaz propia, base: `velin-ui` (colores, formas, texto, botón, lista con scroll) + prototipo `proto-propio`
+- [ ] Más widgets (caja de texto con edición, desplegable, casilla, menús, diálogos) y las ventanas de Velin
+- [ ] Idiomas con alfabetos no latinos (coreano, japonés, chino, ruso...): se pueden dejar para después o sacar si complican; con español e inglés alcanza

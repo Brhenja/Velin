@@ -1,0 +1,12 @@
+[package]
+name = "proto-propio"
+version = "0.1.0"
+edition = "2021"
+description = "Prototipo de la ventana principal de Velin 2.0 con la interfaz propia (velin-ui): ventana con winit y píxeles por software."
+
+[dependencies]
+velin-core = { path = "../velin-core" }
+velin-ui = { path = "../velin-ui" }
+# Ventana y eventos (Windows, Linux X11 y Wayland) y presentación de los píxeles por software (sin GPU).
+winit = "0.30"
+softbuffer = "0.4"

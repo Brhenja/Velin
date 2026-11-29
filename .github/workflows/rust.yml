@@ -1,5 +1,5 @@
-# Velin 2.0 (Rust): compila y prueba lo que hay en rust/, y arma el prototipo para descargarlo y medirlo.
-# Se ejecuta solo cuando cambia algo de rust/ (o los idiomas/temas que comparte con la versión en C#), o a mano desde Actions.
+# Velin 2.0 (Rust): compila y prueba lo que hay en rust/, y arma los prototipos para descargarlos y medirlos.
+# Se ejecuta solo cuando cambia algo de rust/ (o los idiomas/temas/fuentes que comparte con la versión en C#), o a mano desde Actions.
 name: Rust
 
 on:
@@ -7,19 +7,17 @@ on:
     branches: [ main ]
     paths:
       - 'rust/**'
-      - 'Velin/Assets/Lang/**'
-      - 'Velin/Assets/Themes/**'
+      - 'Velin/Assets/**'
       - '.github/workflows/rust.yml'
   pull_request:
     paths:
       - 'rust/**'
-      - 'Velin/Assets/Lang/**'
-      - 'Velin/Assets/Themes/**'
+      - 'Velin/Assets/**'
   workflow_dispatch:
 
 jobs:
   check:
-    name: Compilar y probar
+    name: Compilar y probar (Windows)
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -35,12 +33,35 @@ jobs:
         working-directory: rust
         run: cargo check --workspace --all-targets --message-format short
 
-      - name: Pruebas del núcleo
+      - name: Pruebas (núcleo, interfaz propia y prototipo propio)
         working-directory: rust
-        run: cargo test -p velin-core
+        run: cargo test -p velin-core -p velin-ui -p proto-propio
+
+  linux:
+    name: Probar en Linux (portabilidad)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+
+      # Lo que no depende de ninguna ventana tiene que andar igual en Linux.
+      - name: Pruebas del núcleo y de la interfaz propia
+        working-directory: rust
+        run: cargo test -p velin-core -p velin-ui
+
+      # La capa de ventana (winit + softbuffer) en Linux: informativo, no frena nada si falla.
+      - name: Compilar el prototipo propio en Linux
+        continue-on-error: true
+        working-directory: rust
+        run: cargo check -p proto-propio --message-format short
 
   prototype:
-    name: Prototipo Slint (para medir)
+    name: Prototipos (para medir)
     needs: check
     runs-on: windows-latest
     steps:
@@ -54,20 +75,28 @@ jobs:
 
       - name: Compilar (release)
         working-directory: rust
-        run: cargo build --release -p proto-slint
+        run: cargo build --release -p proto-slint -p proto-propio
 
-      - name: Armar la carpeta del prototipo
+      - name: Armar las carpetas de los prototipos
         shell: pwsh
         run: |
-          $out = 'proto-slint-dist'
-          New-Item -ItemType Directory -Force -Path "$out/Assets" | Out-Null
-          Copy-Item rust/target/release/proto-slint.exe $out/
-          Copy-Item Velin/Assets/Lang "$out/Assets/Lang" -Recurse
-          Copy-Item Velin/Assets/Themes "$out/Assets/Themes" -Recurse
-          $kb = [math]::Round((Get-Item "$out/proto-slint.exe").Length / 1KB)
-          "### proto-slint.exe: $kb KB" | Out-File -Append -FilePath $env:GITHUB_STEP_SUMMARY
+          foreach ($name in @('proto-slint', 'proto-propio')) {
+            $out = "$name-dist"
+            New-Item -ItemType Directory -Force -Path "$out/Assets" | Out-Null
+            Copy-Item "rust/target/release/$name.exe" $out/
+            Copy-Item Velin/Assets/Lang "$out/Assets/Lang" -Recurse
+            Copy-Item Velin/Assets/Themes "$out/Assets/Themes" -Recurse
+            Copy-Item Velin/Assets/*.ttf "$out/Assets/"
+            $kb = [math]::Round((Get-Item "$out/$name.exe").Length / 1KB)
+            "### ${name}.exe: $kb KB" | Out-File -Append -FilePath $env:GITHUB_STEP_SUMMARY
+          }
 
       - uses: actions/upload-artifact@v4
         with:
           name: proto-slint
           path: proto-slint-dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: proto-propio
+          path: proto-propio-dist

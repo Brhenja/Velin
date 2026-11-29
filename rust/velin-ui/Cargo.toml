@@ -1,0 +1,9 @@
+[package]
+name = "velin-ui"
+version = "0.1.0"
+edition = "2021"
+description = "Interfaz propia de Velin: dibujo por software, texto y widgets. No sabe nada del sistema operativo (ni de ventanas)."
+
+# Solo fontdue (rasteriza las letras). Todo lo demás (formas, colores, widgets) es código propio.
+[dependencies]
+fontdue = "0.9"

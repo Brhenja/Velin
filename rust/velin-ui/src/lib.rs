@@ -1,0 +1,13 @@
+//! La interfaz propia de Velin. Es una biblioteca **sin nada del sistema operativo**: dibuja sobre un búfer de píxeles
+//! (`&mut [u32]`, formato 0x00RRGGBB) y recibe eventos ya traducidos. Quien la use (en Windows o en Linux) solo tiene que
+//! abrir una ventana, pasarle el búfer y los eventos del mouse. Eso hace que portarla a Linux sea cambiar la capa de ventana.
+
+pub mod canvas;
+pub mod color;
+pub mod text;
+pub mod widgets;
+
+pub use canvas::{Canvas, Rect};
+pub use color::Color;
+pub use text::{FontId, TextEngine};
+pub use widgets::{Button, ButtonStyle, ListView, UiFonts, UiTheme};
