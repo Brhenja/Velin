@@ -2,7 +2,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::num::NonZeroU32;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -49,27 +48,6 @@ fn sample_instances() -> Vec<Instance> {
         .collect()
 }
 
-/// Una fuente "normal" del sistema para los textos chicos. Se prueban rutas conocidas de Windows y de Linux (no se carga nada más).
-fn plain_font_candidates() -> Vec<PathBuf> {
-    let mut list: Vec<PathBuf> = Vec::new();
-    if let Some(windir) = std::env::var_os("WINDIR") {
-        let fonts = PathBuf::from(windir).join("Fonts");
-        list.push(fonts.join("segoeui.ttf"));
-        list.push(fonts.join("arial.ttf"));
-    }
-    for path in [
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-        "/usr/share/fonts/TTF/DejaVuSans.ttf",
-        "/usr/share/fonts/dejavu/DejaVuSans.ttf",
-        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
-        "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
-        "/usr/share/fonts/noto/NotoSans-Regular.ttf",
-    ] {
-        list.push(PathBuf::from(path));
-    }
-    list
-}
-
 /// Devuelve la memoria que el proceso no está usando en este momento a Windows (como hace el `MemoryTrimmer` de la versión en C#).
 /// El consumo real no cambia: solo se baja el "conjunto de trabajo" que muestra el Administrador de tareas cuando la ventana está quieta.
 #[cfg(windows)]
@@ -88,23 +66,20 @@ fn trim_memory() {
 #[cfg(not(windows))]
 fn trim_memory() {}
 
-fn load_fonts(paths: &Paths, text: &mut TextEngine, use_system_font: bool) -> UiFonts {
+fn load_fonts(paths: &Paths, text: &mut TextEngine) -> UiFonts {
+    let assets = paths.base_dir().join("Assets");
     // La fuente principal es la medieval de Velin (viene en Assets, igual que en la versión en C#).
-    let medieval = std::fs::read(paths.base_dir().join("Assets").join("MedievalSharp.ttf")).ok().and_then(|b| text.add_font(b).ok());
-    // La fuente del sistema (Segoe UI...) trae miles de letras y `fontdue` las procesa todas al cargarla: es lo más pesado del arranque.
-    // Con `--sin-fuente-sistema` no se carga y todo se escribe con la medieval (sirve para medir cuánto pesa).
-    let plain = if use_system_font {
-        plain_font_candidates().into_iter().find_map(|p| std::fs::read(p).ok().and_then(|b| text.add_font(b).ok()))
-    } else {
-        None
-    };
+    let medieval = std::fs::read(assets.join("MedievalSharp.ttf")).ok().and_then(|b| text.add_font(b).ok());
+    // La fuente "normal" para los textos chicos es Open Sans recortada a alfabeto latino y cirílico (45 KB). No se usa una del sistema
+    // (Segoe UI): `fontdue` procesa TODAS las letras de la fuente al cargarla y la de Windows hacía subir el arranque a ~25 MB.
+    let plain = std::fs::read(assets.join("OpenSans-Latin.ttf")).ok().and_then(|b| text.add_font(b).ok());
 
     match (medieval, plain) {
         (Some(ui), Some(plain)) => UiFonts { ui, plain },
         (Some(ui), None) => UiFonts { ui, plain: ui },
         (None, Some(plain)) => UiFonts { ui: plain, plain },
         (None, None) => {
-            eprintln!("No se encontró ninguna fuente (falta Assets\\MedievalSharp.ttf y no hay una fuente del sistema conocida).");
+            eprintln!("No se encontró ninguna fuente (faltan Assets\\MedievalSharp.ttf y Assets\\OpenSans-Latin.ttf).");
             std::process::exit(1);
         }
     }
@@ -137,8 +112,7 @@ impl App {
         }
 
         let mut text = TextEngine::new();
-        let use_system_font = !std::env::args().any(|a| a == "--sin-fuente-sistema");
-        let fonts = load_fonts(&paths, &mut text, use_system_font);
+        let fonts = load_fonts(&paths, &mut text);
 
         let texts = Texts {
             play: loc.t("btn_play"),

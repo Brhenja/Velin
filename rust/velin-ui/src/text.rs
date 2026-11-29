@@ -183,6 +183,19 @@ mod tests {
     use super::test_support::{engine, font_bytes};
     use super::*;
 
+    /// La fuente "normal" de la versión en Rust (Open Sans recortada): carga y trae acentos, eñes, polaco, turco y cirílico.
+    #[test]
+    fn la_fuente_normal_recortada_carga_y_tiene_los_acentos() {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("assets").join("OpenSans-Latin.ttf");
+        let bytes = std::fs::read(&path).expect("falta rust/assets/OpenSans-Latin.ttf");
+        assert!(bytes.len() < 100_000, "la fuente recortada pesa {} bytes", bytes.len());
+        let mut e = TextEngine::new();
+        let f = e.add_font(bytes).unwrap();
+        for texto in ["Ñandú, camión, ¿qué?", "Zażółć gęślą", "Işık ğüş", "Привіт, світе", "Jugar · Mods…"] {
+            assert!(e.measure(f, texto, 12.0, 1.0) > 20.0, "{texto}");
+        }
+    }
+
     #[test]
     fn rechaza_una_fuente_invalida() {
         let mut e = TextEngine::new();

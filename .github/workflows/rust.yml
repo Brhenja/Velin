@@ -87,6 +87,7 @@ jobs:
             Copy-Item Velin/Assets/Lang "$out/Assets/Lang" -Recurse
             Copy-Item Velin/Assets/Themes "$out/Assets/Themes" -Recurse
             Copy-Item Velin/Assets/*.ttf "$out/Assets/"
+            Copy-Item rust/assets/* "$out/Assets/"
             $kb = [math]::Round((Get-Item "$out/$name.exe").Length / 1KB)
             "### ${name}.exe: $kb KB" | Out-File -Append -FilePath $env:GITHUB_STEP_SUMMARY
           }

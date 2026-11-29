@@ -13,6 +13,7 @@ No hace falta compilar nada en la PC: todo se compila y se prueba en GitHub Acti
 | `velin-core/` | El núcleo sin pantallas (equivalente a `Velin.Core` en C#). Modelos, ajustes, idiomas, temas, instancias. |
 | `velin-ui/` | La **interfaz propia** de Velin: colores, formas (bordes redondeados, degradados), texto (`fontdue`) y widgets (botón, lista). No sabe nada del sistema operativo: dibuja sobre un búfer de píxeles y recibe eventos ya traducidos. |
 | `proto-propio/` | Prototipo de la ventana principal con la interfaz propia: ventana con `winit` y píxeles por software con `softbuffer` (sin GPU). Su pantalla es una biblioteca que se prueba sin abrir ventanas. |
+| `assets/` | Archivos que solo usa la versión en Rust: `OpenSans-Latin.ttf` (la fuente "normal", recortada a 45 KB) y su licencia. |
 | `proto-slint/` | Prototipo con **Slint** (renderizador por software). Quedó como plan B y como punto de comparación (medido: ~1,3 a 7,5 MB de RAM, `.exe` de 7,1 MB). |
 
 **Portabilidad a Linux:** `velin-core` y `velin-ui` no tienen nada de Windows (el workflow las prueba también en Ubuntu). Lo único que cambia entre sistemas es la capa de ventana (`winit` ya cubre Windows, X11 y Wayland) y cosas puntuales como dónde buscar una fuente del sistema o cómo cifrar los tokens.
@@ -30,7 +31,6 @@ El núcleo tiene pocas dependencias a propósito (`serde`, `serde_json`, `ureq` 
 
 ## Medir los prototipos
 
-`proto-propio.exe --sin-fuente-sistema` arranca sin cargar la fuente del sistema (Segoe UI): sirve para ver cuánto del pico de memoria del arranque viene de ahí.
 
 1. Abrí la corrida terminada del workflow **Rust** en Actions y bajá los artefactos **proto-propio** y **proto-slint** (un zip cada uno).
 2. Descomprimilos y abrí `proto-propio.exe` / `proto-slint.exe` (la carpeta `Assets` tiene que quedar al lado).
