@@ -4,6 +4,7 @@
 use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use proto_propio::screen::{Action, MainScreen, Texts, WINDOW_HEIGHT, WINDOW_WIDTH};
 use velin_core::models::{Instance, ModLoader};
@@ -13,7 +14,7 @@ use velin_core::services::{instances, settings, themes};
 use velin_ui::{Canvas, Color, TextEngine, UiFonts, UiTheme};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
-use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::event::{ElementState, MouseButton, MouseScrollDelta, StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::window::{Window, WindowButtons, WindowId};
 
@@ -69,10 +70,34 @@ fn plain_font_candidates() -> Vec<PathBuf> {
     list
 }
 
-fn load_fonts(paths: &Paths, text: &mut TextEngine) -> UiFonts {
+/// Devuelve la memoria que el proceso no está usando en este momento a Windows (como hace el `MemoryTrimmer` de la versión en C#).
+/// El consumo real no cambia: solo se baja el "conjunto de trabajo" que muestra el Administrador de tareas cuando la ventana está quieta.
+#[cfg(windows)]
+fn trim_memory() {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentProcess() -> isize;
+        fn SetProcessWorkingSetSize(process: isize, minimum: usize, maximum: usize) -> i32;
+    }
+    // (SIZE_T)-1 en los dos valores = "sacá de la memoria todo lo que no se esté usando".
+    unsafe {
+        SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
+    }
+}
+
+#[cfg(not(windows))]
+fn trim_memory() {}
+
+fn load_fonts(paths: &Paths, text: &mut TextEngine, use_system_font: bool) -> UiFonts {
     // La fuente principal es la medieval de Velin (viene en Assets, igual que en la versión en C#).
     let medieval = std::fs::read(paths.base_dir().join("Assets").join("MedievalSharp.ttf")).ok().and_then(|b| text.add_font(b).ok());
-    let plain = plain_font_candidates().into_iter().find_map(|p| std::fs::read(p).ok().and_then(|b| text.add_font(b).ok()));
+    // La fuente del sistema (Segoe UI...) trae miles de letras y `fontdue` las procesa todas al cargarla: es lo más pesado del arranque.
+    // Con `--sin-fuente-sistema` no se carga y todo se escribe con la medieval (sirve para medir cuánto pesa).
+    let plain = if use_system_font {
+        plain_font_candidates().into_iter().find_map(|p| std::fs::read(p).ok().and_then(|b| text.add_font(b).ok()))
+    } else {
+        None
+    };
 
     match (medieval, plain) {
         (Some(ui), Some(plain)) => UiFonts { ui, plain },
@@ -112,7 +137,8 @@ impl App {
         }
 
         let mut text = TextEngine::new();
-        let fonts = load_fonts(&paths, &mut text);
+        let use_system_font = !std::env::args().any(|a| a == "--sin-fuente-sistema");
+        let fonts = load_fonts(&paths, &mut text, use_system_font);
 
         let texts = Texts {
             play: loc.t("btn_play"),
@@ -199,6 +225,14 @@ impl App {
 }
 
 impl ApplicationHandler for App {
+    // Cuando pasaron unos segundos sin hacer nada, se le devuelve a Windows la memoria que no se usa.
+    fn new_events(&mut self, event_loop: &ActiveEventLoop, cause: StartCause) {
+        if let StartCause::ResumeTimeReached { .. } = cause {
+            trim_memory();
+            event_loop.set_control_flow(ControlFlow::Wait);
+        }
+    }
+
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_some() {
             return;
@@ -241,7 +275,11 @@ impl ApplicationHandler for App {
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
-            WindowEvent::RedrawRequested => self.redraw(),
+            WindowEvent::RedrawRequested => {
+                self.redraw();
+                // Después de dibujar, si nadie toca nada por 2 segundos, se recorta la memoria.
+                event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now() + Duration::from_secs(2)));
+            }
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => self.request_redraw(),
             WindowEvent::CursorMoved { position, .. } => {
                 self.mouse = self.to_logical(position.x, position.y);

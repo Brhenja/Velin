@@ -30,6 +30,8 @@ El núcleo tiene pocas dependencias a propósito (`serde`, `serde_json`, `ureq` 
 
 ## Medir los prototipos
 
+`proto-propio.exe --sin-fuente-sistema` arranca sin cargar la fuente del sistema (Segoe UI): sirve para ver cuánto del pico de memoria del arranque viene de ahí.
+
 1. Abrí la corrida terminada del workflow **Rust** en Actions y bajá los artefactos **proto-propio** y **proto-slint** (un zip cada uno).
 2. Descomprimilos y abrí `proto-propio.exe` / `proto-slint.exe` (la carpeta `Assets` tiene que quedar al lado).
 3. Anotá, en el **Administrador de tareas → Detalles**, la memoria con la ventana abierta y en reposo. Conviene mirar *Tamaño de confirmación* además del conjunto de trabajo privado: Windows recorta el segundo y cambia mucho.
