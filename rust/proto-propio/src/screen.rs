@@ -49,7 +49,12 @@ pub struct MainScreen {
     pub status: String,
     buttons: Vec<(Action, Button)>,
     pressed: Option<usize>,
+    /// Zona de la ventana que cambió desde el último dibujo (para redibujar solo eso).
+    damage: Option<Rect>,
 }
+
+/// La barra de estado de abajo.
+const STATUS_RECT: Rect = Rect::new(0.0, 486.0, WINDOW_WIDTH, WINDOW_HEIGHT - 486.0);
 
 impl MainScreen {
     /// La misma disposición que el estilo "Velin New" de la versión en C#: lista a la izquierda, botones a la derecha.
@@ -66,7 +71,32 @@ impl MainScreen {
             b(Action::Settings, 416.0, 188.0, 112.0, 32.0, &texts.settings, ButtonStyle::Normal),
             b(Action::Accounts, 534.0, 188.0, 96.0, 32.0, &texts.accounts, ButtonStyle::Normal),
         ];
-        MainScreen { theme, list, status, buttons, pressed: None }
+        MainScreen { theme, list, status, buttons, pressed: None, damage: None }
+    }
+
+    // Anota que esta zona cambió (se juntan en un solo rectángulo).
+    fn mark(&mut self, rect: Rect) {
+        self.damage = Some(match self.damage {
+            Some(d) => d.union(&rect),
+            None => rect,
+        });
+    }
+
+    /// La zona que cambió desde la última vez, y la deja en blanco. None si no cambió nada.
+    pub fn take_damage(&mut self) -> Option<Rect> {
+        self.damage.take()
+    }
+
+    pub fn has_damage(&self) -> bool {
+        self.damage.is_some()
+    }
+
+    /// Cambia el texto de la barra de abajo.
+    pub fn set_status(&mut self, status: String) {
+        if self.status != status {
+            self.status = status;
+            self.mark(STATUS_RECT);
+        }
     }
 
     pub fn label_of(&self, action: Action) -> &str {
@@ -79,29 +109,44 @@ impl MainScreen {
 
     /// El mouse se movió. true si hay que volver a dibujar.
     pub fn mouse_move(&mut self, x: f32, y: f32) -> bool {
-        let mut changed = false;
+        let mut changed: Vec<Rect> = Vec::new();
         let over = self.button_at(x, y);
         for (i, (_, button)) in self.buttons.iter_mut().enumerate() {
             let hovered = over == Some(i);
             if button.hovered != hovered {
                 button.hovered = hovered;
-                changed = true;
+                changed.push(button.rect);
             }
         }
-        self.list.set_hover(x, y) || changed
+        let list_changed = self.list.set_hover(x, y);
+        if list_changed {
+            changed.push(self.list.rect);
+        }
+        let any = !changed.is_empty();
+        for rect in changed {
+            self.mark(rect);
+        }
+        any
     }
 
     pub fn mouse_leave(&mut self) -> bool {
-        let mut changed = false;
+        let mut changed: Vec<Rect> = Vec::new();
         for (_, button) in self.buttons.iter_mut() {
             if button.hovered || button.pressed {
                 button.hovered = false;
                 button.pressed = false;
-                changed = true;
+                changed.push(button.rect);
             }
         }
         self.pressed = None;
-        self.list.clear_hover() || changed
+        if self.list.clear_hover() {
+            changed.push(self.list.rect);
+        }
+        let any = !changed.is_empty();
+        for rect in changed {
+            self.mark(rect);
+        }
+        any
     }
 
     /// Se apretó el botón izquierdo.
@@ -109,11 +154,17 @@ impl MainScreen {
         if let Some(i) = self.button_at(x, y) {
             self.buttons[i].1.pressed = true;
             self.pressed = Some(i);
+            let rect = self.buttons[i].1.rect;
+            self.mark(rect);
             return true;
         }
         if let Some(row) = self.list.row_at(x, y) {
             let changed = self.list.selected != Some(row);
             self.list.selected = Some(row);
+            if changed {
+                let rect = self.list.rect;
+                self.mark(rect);
+            }
             return changed;
         }
         false
@@ -125,7 +176,9 @@ impl MainScreen {
             return (false, None);
         };
         self.buttons[i].1.pressed = false;
-        let action = if self.buttons[i].1.rect.contains(x, y) { Some(self.buttons[i].0) } else { None };
+        let rect = self.buttons[i].1.rect;
+        self.mark(rect);
+        let action = if rect.contains(x, y) { Some(self.buttons[i].0) } else { None };
         (true, action)
     }
 
@@ -133,14 +186,27 @@ impl MainScreen {
     pub fn wheel(&mut self, x: f32, y: f32, lines: f32) -> bool {
         if self.list.rect.contains(x, y) {
             let moved = self.list.wheel(lines);
-            moved | self.list.set_hover(x, y)
+            let hover_changed = self.list.set_hover(x, y);
+            if moved || hover_changed {
+                let rect = self.list.rect;
+                self.mark(rect);
+            }
+            moved | hover_changed
         } else {
             false
         }
     }
 
-    pub fn draw(&self, canvas: &mut Canvas, text: &mut TextEngine, fonts: UiFonts) {
-        canvas.clear(self.theme.bg);
+    /// Dibuja la pantalla. Con `region` se redibuja solo esa zona (el resto del búfer se deja como estaba, así que solo sirve si
+    /// el búfer ya tenía el dibujo anterior); con `None`, todo.
+    pub fn draw(&self, canvas: &mut Canvas, text: &mut TextEngine, fonts: UiFonts, region: Option<Rect>) {
+        match region {
+            Some(r) => {
+                canvas.push_clip(r);
+                canvas.fill_clip(self.theme.bg);
+            }
+            None => canvas.clear(self.theme.bg),
+        }
         self.list.draw(canvas, text, fonts, &self.theme);
         for (action, button) in &self.buttons {
             let size = if *action == Action::Play { 17.0 } else { 14.0 };
@@ -150,6 +216,10 @@ impl MainScreen {
         let scale = canvas.scale();
         let status = text.ellipsize(fonts.plain, &self.status, 11.5, scale, WINDOW_WIDTH - 24.0);
         text.draw(canvas, fonts.plain, &status, 12.0, 496.0, 11.5, self.theme.text);
+
+        if region.is_some() {
+            canvas.pop_clip();
+        }
     }
 }
 
@@ -242,7 +312,7 @@ mod tests {
         let s = screen();
         let mut buffer = vec![0u32; 660 * 530];
         let mut canvas = Canvas::new(&mut buffer, 660, 530, 1.0);
-        s.draw(&mut canvas, &mut text, fonts);
+        s.draw(&mut canvas, &mut text, fonts, None);
 
         // Hay fondo, lista y botones: se ven al menos tres colores distintos en puntos clave.
         let fondo = canvas.pixel(2, 2);
@@ -252,5 +322,71 @@ mod tests {
         assert_eq!(lista, s.theme.accent.to_u32()); // la fila 0 está elegida
         assert_ne!(boton, fondo);
         assert_ne!(canvas.pixel(340, 120), fondo); // botón "Contenido"
+    }
+
+    fn render(s: &MainScreen, text: &mut TextEngine, fonts: UiFonts, buffer: &mut Vec<u32>, scale: f32, region: Option<Rect>) {
+        let (w, h) = ((WINDOW_WIDTH * scale) as usize, (WINDOW_HEIGHT * scale) as usize);
+        buffer.resize(w * h, 0);
+        let mut canvas = Canvas::new(buffer, w, h, scale);
+        s.draw(&mut canvas, text, fonts, region);
+    }
+
+    /// Redibujar solo lo que cambió tiene que dejar EXACTAMENTE la misma imagen que redibujar todo.
+    #[test]
+    fn el_dibujo_parcial_es_igual_al_completo() {
+        let mut text = TextEngine::new();
+        let bytes = std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Velin/Assets/MedievalSharp.ttf")).unwrap();
+        let font = text.add_font(bytes).unwrap();
+        let fonts = UiFonts { ui: font, plain: font };
+
+        for scale in [1.0f32, 1.5] {
+            let mut s = screen();
+            let mut a: Vec<u32> = Vec::new();
+            render(&s, &mut text, fonts, &mut a, scale, None);
+            s.take_damage();
+
+            // Una serie de cambios: hover, clic, rueda, estado, y de nuevo hover.
+            let (bx, by) = center(s.buttons[1].1.rect);
+            let (lx, ly) = (60.0, 200.0);
+            let pasos: Vec<Box<dyn Fn(&mut MainScreen)>> = vec![
+                Box::new(move |s: &mut MainScreen| { s.mouse_move(bx, by); }),
+                Box::new(move |s: &mut MainScreen| { s.mouse_down(bx, by); }),
+                Box::new(move |s: &mut MainScreen| { s.mouse_up(bx, by); }),
+                Box::new(move |s: &mut MainScreen| { s.mouse_move(lx, ly); }),
+                Box::new(move |s: &mut MainScreen| { s.mouse_down(lx, ly); }),
+                Box::new(move |s: &mut MainScreen| { s.wheel(lx, ly, -3.0); }),
+                Box::new(|s: &mut MainScreen| s.set_status("Botón: Mods".to_string())),
+                Box::new(move |s: &mut MainScreen| { s.mouse_leave(); }),
+            ];
+            for (n, paso) in pasos.iter().enumerate() {
+                paso(&mut s);
+                let damage = s.take_damage();
+                let mut parcial = a.clone();
+                render(&s, &mut text, fonts, &mut parcial, scale, damage);
+                let mut completo: Vec<u32> = Vec::new();
+                render(&s, &mut text, fonts, &mut completo, scale, None);
+                assert!(parcial == completo, "escala {scale}: el paso {n} deja una imagen distinta al dibujo completo");
+                a = parcial;
+            }
+        }
+    }
+
+    #[test]
+    fn la_zona_que_cambio_se_junta_en_un_solo_rectangulo() {
+        let mut s = screen();
+        assert!(!s.has_damage());
+        let (x, y) = center(s.buttons[1].1.rect);
+        assert!(s.mouse_move(x, y));
+        let uno = s.take_damage().unwrap();
+        assert_eq!(uno, s.buttons[1].1.rect);
+        assert!(s.take_damage().is_none());
+
+        s.mouse_move(x, y); // sin cambios: no hay nada que redibujar
+        assert!(!s.has_damage());
+        s.mouse_move(100.0, 100.0); // sale del botón y entra en la lista: se juntan los dos rectángulos
+        let junto = s.take_damage().unwrap();
+        assert!(junto.contains(x, y) && junto.contains(100.0, 100.0));
+        s.set_status("x".to_string());
+        assert!(s.has_damage());
     }
 }

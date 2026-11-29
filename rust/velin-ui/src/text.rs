@@ -122,7 +122,13 @@ impl TextEngine {
                 if glyph.width > 0 && glyph.height > 0 {
                     let left = pen_x.round() as i32 + glyph.xmin;
                     let top = baseline.round() as i32 - (glyph.height as i32 + glyph.ymin);
-                    for gy in 0..glyph.height {
+                    // Si la letra cae toda fuera del recorte (por ejemplo una fila de la lista que se fue del scroll), ni se recorre.
+                    let (clip_x0, clip_y0, clip_x1, clip_y1) = canvas.clip_bounds();
+                    let outside = left + glyph.width as i32 <= clip_x0
+                        || left >= clip_x1
+                        || top + glyph.height as i32 <= clip_y0
+                        || top >= clip_y1;
+                    for gy in 0..(if outside { 0 } else { glyph.height }) {
                         for gx in 0..glyph.width {
                             let value = glyph.coverage[gy * glyph.width + gx];
                             if value > 0 {

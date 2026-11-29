@@ -161,16 +161,35 @@ impl App {
             return;
         }
         let scale = window.scale_factor() as f32;
+        let damage = self.screen.take_damage();
         let mut buffer = match surface.buffer_mut() {
             Ok(b) => b,
             Err(_) => return,
         };
+        // Si el búfer todavía tiene el dibujo anterior (age 1), alcanza con redibujar lo que cambió: gasta mucho menos CPU
+        // (por ejemplo al scrollear la lista). Si no, se dibuja todo.
+        let region = if buffer.age() == 1 { damage } else { None };
         {
             // Se dibuja directo en el búfer de la ventana: no hay ninguna copia extra de la imagen en memoria.
             let mut canvas = Canvas::new(&mut buffer, size.width as usize, size.height as usize, scale);
-            self.screen.draw(&mut canvas, &mut self.text, self.fonts);
+            self.screen.draw(&mut canvas, &mut self.text, self.fonts, region);
         }
-        let _ = buffer.present();
+        let damage_rect = region.and_then(|r| {
+            let x0 = ((r.x * scale).floor().max(0.0)) as u32;
+            let y0 = ((r.y * scale).floor().max(0.0)) as u32;
+            let x1 = (((r.x + r.w) * scale).ceil() as u32).min(size.width);
+            let y1 = (((r.y + r.h) * scale).ceil() as u32).min(size.height);
+            Some(softbuffer::Rect {
+                x: x0,
+                y: y0,
+                width: NonZeroU32::new(x1.checked_sub(x0)?)?,
+                height: NonZeroU32::new(y1.checked_sub(y0)?)?,
+            })
+        });
+        let _ = match damage_rect {
+            Some(rect) => buffer.present_with_damage(&[rect]),
+            None => buffer.present(),
+        };
     }
 
     fn to_logical(&self, x: f64, y: f64) -> (f32, f32) {
@@ -249,7 +268,7 @@ impl ApplicationHandler for App {
                             // Es un prototipo: los botones solo dicen en la barra de abajo cuál se apretó.
                             let label = self.screen.label_of(action).to_string();
                             let extra = if action == Action::Play { " (no lanza nada)" } else { "" };
-                            self.screen.status = format!("Botón: {label}{extra}");
+                            self.screen.set_status(format!("Botón: {label}{extra}"));
                         }
                         if redraw {
                             self.request_redraw();

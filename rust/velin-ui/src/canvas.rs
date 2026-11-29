@@ -26,6 +26,15 @@ impl Rect {
         px >= self.x && px < self.right() && py >= self.y && py < self.bottom()
     }
 
+    /// El rectángulo más chico que contiene a los dos.
+    pub fn union(&self, other: &Rect) -> Rect {
+        let x0 = self.x.min(other.x);
+        let y0 = self.y.min(other.y);
+        let x1 = self.right().max(other.right());
+        let y1 = self.bottom().max(other.bottom());
+        Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }
+    }
+
     /// Achica el rectángulo `d` por cada lado.
     pub fn inset(&self, d: f32) -> Rect {
         Rect { x: self.x + d, y: self.y + d, w: (self.w - 2.0 * d).max(0.0), h: (self.h - 2.0 * d).max(0.0) }
@@ -40,6 +49,7 @@ pub struct Canvas<'a> {
     height: usize,
     scale: f32,
     clip: (i32, i32, i32, i32),
+    clip_stack: Vec<(i32, i32, i32, i32)>,
 }
 
 impl<'a> Canvas<'a> {
@@ -48,7 +58,7 @@ impl<'a> Canvas<'a> {
         // Si el búfer es más corto de lo esperado, se limita la altura para no salirse nunca.
         let height = if width == 0 { 0 } else { height.min(pixels.len() / width) };
         let scale = if scale > 0.0 { scale } else { 1.0 };
-        Canvas { pixels, width, height, scale, clip: (0, 0, width as i32, height as i32) }
+        Canvas { pixels, width, height, scale, clip: (0, 0, width as i32, height as i32), clip_stack: Vec::new() }
     }
 
     pub fn width(&self) -> usize {
@@ -71,18 +81,59 @@ impl<'a> Canvas<'a> {
         self.pixels[y as usize * self.width + x as usize]
     }
 
-    /// Limita el dibujo a un rectángulo (en unidades lógicas); `None` lo saca. Sirve para las listas con scroll.
+    // El rectángulo (unidades lógicas) pasado a píxeles reales, sin salirse del lienzo.
+    fn rect_to_clip(&self, r: Rect) -> (i32, i32, i32, i32) {
+        let x0 = ((r.x * self.scale).floor() as i32).clamp(0, self.width as i32);
+        let y0 = ((r.y * self.scale).floor() as i32).clamp(0, self.height as i32);
+        let x1 = ((r.right() * self.scale).ceil() as i32).clamp(0, self.width as i32);
+        let y1 = ((r.bottom() * self.scale).ceil() as i32).clamp(0, self.height as i32);
+        (x0, y0, x1.max(x0), y1.max(y0))
+    }
+
+    /// Limita el dibujo a un rectángulo (en unidades lógicas); `None` lo saca (todo el lienzo).
     pub fn set_clip(&mut self, rect: Option<Rect>) {
+        self.clip_stack.clear();
         self.clip = match rect {
             None => (0, 0, self.width as i32, self.height as i32),
-            Some(r) => {
-                let x0 = ((r.x * self.scale).floor() as i32).clamp(0, self.width as i32);
-                let y0 = ((r.y * self.scale).floor() as i32).clamp(0, self.height as i32);
-                let x1 = ((r.right() * self.scale).ceil() as i32).clamp(0, self.width as i32);
-                let y1 = ((r.bottom() * self.scale).ceil() as i32).clamp(0, self.height as i32);
-                (x0, y0, x1.max(x0), y1.max(y0))
-            }
+            Some(r) => self.rect_to_clip(r),
         };
+    }
+
+    /// Limita el dibujo a la intersección entre el recorte actual y `rect`. Se deshace con `pop_clip`.
+    pub fn push_clip(&mut self, rect: Rect) {
+        self.clip_stack.push(self.clip);
+        let r = self.rect_to_clip(rect);
+        let x0 = r.0.max(self.clip.0);
+        let y0 = r.1.max(self.clip.1);
+        let x1 = r.2.min(self.clip.2).max(x0);
+        let y1 = r.3.min(self.clip.3).max(y0);
+        self.clip = (x0, y0, x1, y1);
+    }
+
+    pub fn pop_clip(&mut self) {
+        if let Some(previous) = self.clip_stack.pop() {
+            self.clip = previous;
+        }
+    }
+
+    /// El recorte actual en píxeles reales: (x0, y0, x1, y1), con x1 e y1 excluidos.
+    pub fn clip_bounds(&self) -> (i32, i32, i32, i32) {
+        self.clip
+    }
+
+    /// Pinta todo el recorte actual con un color (valores exactos, sin bordes suaves).
+    pub fn fill_clip(&mut self, color: Color) {
+        let (x0, y0, x1, y1) = self.clip;
+        if x1 <= x0 {
+            return;
+        }
+        let value = color.to_u32();
+        for y in y0..y1 {
+            let base = y as usize * self.width;
+            for p in &mut self.pixels[base + x0 as usize..base + x1 as usize] {
+                *p = value;
+            }
+        }
     }
 
     pub fn clear(&mut self, color: Color) {
@@ -107,7 +158,7 @@ impl<'a> Canvas<'a> {
     }
 
     pub fn fill_rounded_rect(&mut self, rect: Rect, radius: f32, color: Color) {
-        self.paint_rounded(rect, radius, |_, _| color, None);
+        self.paint_rounded(rect, radius, |_| color, None);
     }
 
     /// Degradado vertical (de `top` arriba a `bottom` abajo).
@@ -117,7 +168,7 @@ impl<'a> Canvas<'a> {
         self.paint_rounded(
             rect,
             radius,
-            move |_, py| top.mix(bottom, ((py as f32 + 0.5 - y0) / height).clamp(0.0, 1.0)).with_alpha(top.a),
+            move |py| top.mix(bottom, ((py as f32 + 0.5 - y0) / height).clamp(0.0, 1.0)).with_alpha(top.a),
             None,
         );
     }
@@ -125,14 +176,17 @@ impl<'a> Canvas<'a> {
     /// Solo el borde (un aro) de un rectángulo redondeado. `width` en unidades lógicas.
     pub fn stroke_rounded_rect(&mut self, rect: Rect, radius: f32, width: f32, color: Color) {
         let w_px = (width * self.scale).max(1.0);
-        self.paint_rounded(rect, radius, |_, _| color, Some(w_px));
+        self.paint_rounded(rect, radius, |_| color, Some(w_px));
     }
 
-    // Recorre los píxeles del rectángulo y pinta cada uno con su cobertura (bordes suaves por distancia al contorno).
+    // Pinta un rectángulo redondeado. El color puede cambiar de una fila a otra (degradado) pero no dentro de una fila.
     // `ring` = Some(grosor en píxeles) pinta solo el aro.
-    fn paint_rounded<F>(&mut self, rect: Rect, radius: f32, color_at: F, ring: Option<f32>)
+    //
+    // Para no gastar CPU: el interior (lo que está lejos de los bordes y las esquinas) se rellena de corrido, sin calcular
+    // distancias; las cuentas de borde suave solo se hacen en los pocos píxeles de las orillas.
+    fn paint_rounded<F>(&mut self, rect: Rect, radius: f32, color_for_row: F, ring: Option<f32>)
     where
-        F: Fn(i32, i32) -> Color,
+        F: Fn(i32) -> Color,
     {
         let s = self.scale;
         let x0 = rect.x * s;
@@ -149,33 +203,94 @@ impl<'a> Canvas<'a> {
         let px_end = (x1.ceil() as i32).min(cx1);
         let py_start = (y0.floor() as i32).max(cy0);
         let py_end = (y1.ceil() as i32).min(cy1);
+        if px_end <= px_start || py_end <= py_start {
+            return;
+        }
 
-        let half_w = (x1 - x0) / 2.0;
-        let half_h = (y1 - y0) / 2.0;
-        let center_x = x0 + half_w;
-        let center_y = y0 + half_h;
+        let geometry = Geometry { cx: (x0 + x1) / 2.0, cy: (y0 + y1) / 2.0, half_w: (x1 - x0) / 2.0, half_h: (y1 - y0) / 2.0, r };
+        let coverage_at = |px: i32, py: i32| -> f32 {
+            let outer = sdf_coverage(&geometry, px as f32 + 0.5, py as f32 + 0.5);
+            match ring {
+                Some(width) => {
+                    let dist = sdf_distance(&geometry, px as f32 + 0.5, py as f32 + 0.5);
+                    outer * (dist + width + 0.5).clamp(0.0, 1.0)
+                }
+                None => outer,
+            }
+        };
+
+        // Zona interior: píxeles cuyo centro está a más de `inset` de cualquier orilla (cobertura total, o nula en un aro).
+        let inset = r + 1.0 + ring.unwrap_or(0.0);
+        let band_top = y0 + inset;
+        let band_bottom = y1 - inset;
+        let span_left = x0 + inset;
+        let span_right = x1 - inset;
 
         for py in py_start..py_end {
-            for px in px_start..px_end {
-                let fx = px as f32 + 0.5;
-                let fy = py as f32 + 0.5;
-                // Distancia con signo al rectángulo redondeado (negativa adentro).
-                let qx = (fx - center_x).abs() - (half_w - r);
-                let qy = (fy - center_y).abs() - (half_h - r);
-                let dist = qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - r;
+            let color = color_for_row(py);
+            let fy = py as f32 + 0.5;
+            let base = py as usize * self.width;
 
-                let mut coverage = (0.5 - dist).clamp(0.0, 1.0);
-                if let Some(width) = ring {
-                    coverage *= (dist + width + 0.5).clamp(0.0, 1.0);
+            // Tramo [x_a, x_b) de esta fila que es interior (si lo hay).
+            let (mut x_a, mut x_b) = (px_end, px_end);
+            if fy >= band_top && fy <= band_bottom && span_right >= span_left {
+                let a = ((span_left - 0.5).ceil() as i32).max(px_start);
+                let b = (((span_right - 0.5).floor() as i32) + 1).min(px_end);
+                if b > a {
+                    x_a = a;
+                    x_b = b;
                 }
+            }
+
+            for px in px_start..x_a {
+                let coverage = coverage_at(px, py);
                 if coverage > 0.0 {
-                    let color = color_at(px, py);
-                    let index = py as usize * self.width + px as usize;
+                    let index = base + px as usize;
+                    self.pixels[index] = blend(self.pixels[index], color, coverage);
+                }
+            }
+            if x_b > x_a && ring.is_none() {
+                if color.a == 255 {
+                    let value = color.to_u32();
+                    for p in &mut self.pixels[base + x_a as usize..base + x_b as usize] {
+                        *p = value;
+                    }
+                } else {
+                    for p in &mut self.pixels[base + x_a as usize..base + x_b as usize] {
+                        *p = blend(*p, color, 1.0);
+                    }
+                }
+            }
+            for px in x_b..px_end {
+                let coverage = coverage_at(px, py);
+                if coverage > 0.0 {
+                    let index = base + px as usize;
                     self.pixels[index] = blend(self.pixels[index], color, coverage);
                 }
             }
         }
     }
+}
+
+// Datos de un rectángulo redondeado (en píxeles reales) para calcular la distancia a su contorno.
+struct Geometry {
+    cx: f32,
+    cy: f32,
+    half_w: f32,
+    half_h: f32,
+    r: f32,
+}
+
+// Distancia con signo al contorno (negativa adentro, 0 en el borde, positiva afuera).
+fn sdf_distance(g: &Geometry, fx: f32, fy: f32) -> f32 {
+    let qx = (fx - g.cx).abs() - (g.half_w - g.r);
+    let qy = (fy - g.cy).abs() - (g.half_h - g.r);
+    qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - g.r
+}
+
+// Cuánto del píxel (centro en fx, fy) queda dentro del rectángulo redondeado: 0.0 a 1.0.
+fn sdf_coverage(g: &Geometry, fx: f32, fy: f32) -> f32 {
+    (0.5 - sdf_distance(g, fx, fy)).clamp(0.0, 1.0)
 }
 
 #[cfg(test)]
@@ -283,5 +398,76 @@ mod tests {
         let mut corto = vec![0u32; 25];
         let c = Canvas::new(&mut corto, 10, 10, 1.0);
         assert_eq!(c.height(), 2);
+    }
+
+    // Referencia lenta: la misma cuenta píxel por píxel, sin atajos. Los atajos tienen que dar exactamente lo mismo.
+    fn referencia(w: usize, h: usize, scale: f32, rect: Rect, radius: f32, color: Color, ring: Option<f32>) -> Vec<u32> {
+        let mut out = buffer(w, h);
+        let x0 = rect.x * scale;
+        let y0 = rect.y * scale;
+        let x1 = rect.right() * scale;
+        let y1 = rect.bottom() * scale;
+        let r = (radius * scale).min((x1 - x0) / 2.0).min((y1 - y0) / 2.0).max(0.0);
+        let g = Geometry { cx: (x0 + x1) / 2.0, cy: (y0 + y1) / 2.0, half_w: (x1 - x0) / 2.0, half_h: (y1 - y0) / 2.0, r };
+        for py in 0..h {
+            for px in 0..w {
+                let (fx, fy) = (px as f32 + 0.5, py as f32 + 0.5);
+                let mut coverage = sdf_coverage(&g, fx, fy);
+                if let Some(width) = ring {
+                    coverage *= (sdf_distance(&g, fx, fy) + width + 0.5).clamp(0.0, 1.0);
+                }
+                if coverage > 0.0 {
+                    out[py * w + px] = blend(out[py * w + px], color, coverage);
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn los_atajos_dan_lo_mismo_que_la_cuenta_pixel_por_pixel() {
+        let casos: [(Rect, f32, f32); 6] = [
+            (Rect::new(3.0, 4.0, 60.0, 40.0), 0.0, 1.0),
+            (Rect::new(3.5, 4.25, 60.0, 40.0), 5.0, 1.0),
+            (Rect::new(0.0, 0.0, 80.0, 70.0), 12.0, 1.0),
+            (Rect::new(5.0, 5.0, 3.0, 3.0), 4.0, 1.0),
+            (Rect::new(2.0, 3.0, 50.0, 30.0), 5.0, 1.5),
+            (Rect::new(-10.0, -5.0, 100.0, 90.0), 8.0, 2.0),
+        ];
+        for (rect, radius, scale) in casos {
+            let (w, h) = ((90.0 * scale) as usize, (80.0 * scale) as usize);
+            for color in [ROJO, Color::rgba(0, 0, 255, 100)] {
+                let mut b = buffer(w, h);
+                Canvas::new(&mut b, w, h, scale).fill_rounded_rect(rect, radius, color);
+                assert_eq!(b, referencia(w, h, scale, rect, radius, color, None), "relleno {rect:?} r={radius} escala={scale}");
+
+                let mut b = buffer(w, h);
+                Canvas::new(&mut b, w, h, scale).stroke_rounded_rect(rect, radius, 2.0, color);
+                assert_eq!(b, referencia(w, h, scale, rect, radius, color, Some(2.0 * scale)), "borde {rect:?} r={radius} escala={scale}");
+            }
+        }
+    }
+
+    #[test]
+    fn recortes_anidados_y_union_de_rectangulos() {
+        let mut b = buffer(40, 40);
+        let mut c = Canvas::new(&mut b, 40, 40, 1.0);
+        c.push_clip(Rect::new(0.0, 0.0, 20.0, 40.0));
+        c.push_clip(Rect::new(10.0, 0.0, 20.0, 40.0)); // la intersección es x de 10 a 20
+        assert_eq!(c.clip_bounds(), (10, 0, 20, 40));
+        c.fill_clip(ROJO);
+        assert_eq!(c.pixel(9, 5), FONDO.to_u32());
+        assert_eq!(c.pixel(10, 5), ROJO.to_u32());
+        assert_eq!(c.pixel(19, 5), ROJO.to_u32());
+        assert_eq!(c.pixel(20, 5), FONDO.to_u32());
+        c.pop_clip();
+        assert_eq!(c.clip_bounds(), (0, 0, 20, 40));
+        c.pop_clip();
+        assert_eq!(c.clip_bounds(), (0, 0, 40, 40));
+        c.pop_clip(); // de más: no pasa nada
+        assert_eq!(c.clip_bounds(), (0, 0, 40, 40));
+
+        let u = Rect::new(0.0, 0.0, 10.0, 10.0).union(&Rect::new(20.0, 5.0, 10.0, 10.0));
+        assert_eq!(u, Rect::new(0.0, 0.0, 30.0, 15.0));
     }
 }

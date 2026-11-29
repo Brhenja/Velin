@@ -163,7 +163,7 @@ impl ListView {
 
     pub fn draw(&self, canvas: &mut Canvas, text: &mut TextEngine, fonts: UiFonts, theme: &UiTheme) {
         canvas.fill_rounded_rect(self.rect, 4.0, theme.input_bg);
-        canvas.set_clip(Some(self.rect));
+        canvas.push_clip(self.rect);
 
         let scale = canvas.scale();
         let first = (self.scroll / self.row_height).floor().max(0.0) as usize;
@@ -197,7 +197,7 @@ impl ListView {
                 text.draw(canvas, fonts.plain, &detail, row.x + 10.0, y, 10.5, detail_color);
             }
         }
-        canvas.set_clip(None);
+        canvas.pop_clip();
 
         // Barra de scroll.
         let max_scroll = self.max_scroll();
