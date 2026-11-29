@@ -13,7 +13,7 @@ No hace falta compilar nada en la PC: todo se compila y se prueba en GitHub Acti
 | `velin-core/` | El núcleo sin pantallas (equivalente a `Velin.Core` en C#). Modelos, ajustes, idiomas, temas, instancias. |
 | `proto-slint/` | Prototipo de la ventana principal con **Slint** (renderizador por software), para medir RAM y tamaño antes de elegir el toolkit. |
 
-El núcleo tiene pocas dependencias a propósito (`serde` y `serde_json`): menos tiempo de compilación y un ejecutable más chico.
+El núcleo tiene pocas dependencias a propósito (`serde`, `serde_json`, `ureq` para la red y `sha1`): menos tiempo de compilación y un ejecutable más chico.
 
 ## Cómo se trabaja
 
@@ -35,17 +35,19 @@ El núcleo tiene pocas dependencias a propósito (`serde` y `serde_json`): menos
 Núcleo (`velin-core`), lo que ya está:
 
 - [x] Modelos: `AppSettings`, `Instance` (+ `ModLoader`), `Account`/`LaunchSession`, `ThemeDefinition`
+- [x] Modelos de contenido: Mojang (`version_manifest`), Modrinth (+ `InstalledModsIndex`), CurseForge y `content` (proyectos, versiones, páginas, filtros)
 - [x] Rutas (`Paths`), escritura atómica, `settings.json`
 - [x] Idiomas (`LanguageCatalog` + `Localization`) y temas (`ThemeManager`)
 - [x] `ArgsParser`, `DpiMath`, fuentes y estilo de interfaz, orden y filtro de mods (`ModListView`)
 - [x] Lista de instancias (`InstanceManager.LoadAll`, nombres válidos y únicos)
-- [x] Prueba que revisa que los 13 idiomas reales tengan las mismas claves y marcadores
+- [x] Red: `HttpClient` (`ureq` + rustls, con el proxy de los ajustes) y descargas verificadas con reintentos (`FileDownloader`: SHA1, tamaño, `.part`)
+- [x] `ModrinthApi` y `CurseForgeApi` (las URLs y la lectura de respuestas se prueban sin internet, con un servidor local de mentira)
+- [x] Pruebas que revisan que los 13 idiomas reales tengan las mismas claves y marcadores
 
 Lo que sigue (por tandas, cada una se verifica en Actions antes de pasar a la siguiente):
 
-- [ ] Modelos de contenido (Modrinth, CurseForge, manifiestos de Mojang)
-- [ ] Descargas y red (elegir cliente HTTP liviano)
-- [ ] Mods, modpacks, contenido (`ModManager`, `ContentSources`...)
-- [ ] Lanzamiento del juego (`GameLauncher`, Java, argumentos)
+- [ ] Descarga de Minecraft (versiones, librerías, assets), loaders (Fabric, Quilt, Forge, NeoForge) y Java
+- [ ] Mods, modpacks, contenido (`ModManager`, `ContentSources`, `ModpackImporter`...)
+- [ ] Lanzamiento del juego (`GameLauncher`, argumentos de JVM)
 - [ ] Cuentas y login de Microsoft (cifrado de tokens: DPAPI en Windows)
 - [ ] Interfaz completa con el toolkit elegido
