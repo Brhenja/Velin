@@ -168,6 +168,8 @@ struct App {
     clipboard: SystemClipboard,
     mods: Modifiers,
     start: Instant,
+    /// El título de la ventana: dice cómo salió la lectura de settings.json (útil para ver si el archivo se leyó bien).
+    title: String,
     /// Posición del mouse en unidades lógicas.
     mouse: (f32, f32),
     text_cursor: bool,
@@ -179,7 +181,7 @@ impl App {
     fn new() -> App {
         // Los mismos archivos que usa la versión en C#: data\settings.json, data\instances, Assets\Lang y Assets\Themes.
         let paths = Paths::from_env();
-        let app_settings = settings::load(&paths);
+        let (app_settings, settings_source) = settings::load_report(&paths);
         let loc = Localization::load(Some(&app_settings.language), &paths.built_in_lang_dir(), &paths.user_lang_dir());
         let languages = language::available(&paths.built_in_lang_dir(), &paths.user_lang_dir());
         let theme_list = themes::load_all(&paths);
@@ -208,6 +210,7 @@ impl App {
         let cards: Vec<String> = list.iter().map(|i| i.list_card()).collect();
         let origin = if real { "leídas de data\\instances" } else { "de ejemplo" };
         let status = format!("Prototipo propio · tema: {} · idioma: {} · {} instancias ({})", theme.name, loc.lang(), list.len(), origin);
+        let title = format!("Velin 2.0 · prototipo propio · {}", settings_source.describe());
 
         App {
             window: None,
@@ -226,6 +229,7 @@ impl App {
             clipboard: SystemClipboard::default(),
             mods: Modifiers::NONE,
             start: Instant::now(),
+            title,
             mouse: (0.0, 0.0),
             text_cursor: false,
             force_full: true,
@@ -399,7 +403,7 @@ impl ApplicationHandler for App {
             return;
         }
         let attributes = Window::default_attributes()
-            .with_title("Velin 2.0 · prototipo propio")
+            .with_title(self.title.clone())
             .with_inner_size(LogicalSize::new(WINDOW_WIDTH as f64, WINDOW_HEIGHT as f64))
             .with_resizable(false)
             .with_enabled_buttons(WindowButtons::CLOSE | WindowButtons::MINIMIZE);

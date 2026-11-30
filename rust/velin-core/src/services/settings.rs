@@ -10,13 +10,51 @@ pub fn exists(paths: &Paths) -> bool {
     paths.settings_file().exists()
 }
 
-/// Lee `settings.json`. Si no existe o está roto devuelve los valores por defecto. Las claves desconocidas se ignoran.
-pub fn load(paths: &Paths) -> AppSettings {
-    let _ = paths.ensure_all();
-    match fs::read_to_string(paths.settings_file()) {
-        Ok(text) => serde_json::from_str(text.trim_start_matches('\u{feff}')).unwrap_or_default(),
-        Err(_) => AppSettings::default(),
+/// Cómo salió la lectura de `settings.json` (para poder mostrarlo en pantalla cuando algo no anda).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LoadSource {
+    /// No existe: valores por defecto.
+    Missing,
+    /// Se leyó sin problemas.
+    Ok,
+    /// Se leyó, pero algún campo no se entendió (el texto explica cuál fue el problema) y quedó con su valor por defecto.
+    Lenient(String),
+    /// No se pudo leer: valores por defecto (el texto explica por qué).
+    Unreadable(String),
+}
+
+impl LoadSource {
+    /// Un texto corto para mostrar.
+    pub fn describe(&self) -> String {
+        match self {
+            LoadSource::Missing => "no existe settings.json: valores por defecto".to_string(),
+            LoadSource::Ok => "settings.json leído".to_string(),
+            LoadSource::Lenient(why) => format!("settings.json leído con avisos: {why}"),
+            LoadSource::Unreadable(why) => format!("settings.json ilegible: {why}"),
+        }
     }
+}
+
+/// Lee `settings.json` y cuenta cómo salió. Si algún campo no se entiende (por ejemplo un `null` donde va un texto), se conserva
+/// todo lo demás en vez de tirar el archivo entero. Las claves desconocidas se ignoran.
+pub fn load_report(paths: &Paths) -> (AppSettings, LoadSource) {
+    let _ = paths.ensure_all();
+    let text = match fs::read_to_string(paths.settings_file()) {
+        Ok(t) => t,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return (AppSettings::default(), LoadSource::Missing),
+        Err(e) => return (AppSettings::default(), LoadSource::Unreadable(e.to_string())),
+    };
+    match serde_json::from_str::<AppSettings>(text.trim_start_matches('\u{feff}')) {
+        Ok(settings) => (settings, LoadSource::Ok),
+        Err(strict_error) => match AppSettings::from_json_lenient(&text) {
+            Ok(settings) => (settings, LoadSource::Lenient(strict_error.to_string())),
+            Err(why) => (AppSettings::default(), LoadSource::Unreadable(why)),
+        },
+    }
+}
+
+pub fn load(paths: &Paths) -> AppSettings {
+    load_report(paths).0
 }
 
 pub fn save(paths: &Paths, settings: &AppSettings) -> io::Result<()> {
@@ -86,5 +124,24 @@ mod tests {
         paths.ensure_all().unwrap();
         fs::write(paths.settings_file(), "{ esto no es json").unwrap();
         assert_eq!(load(&paths), AppSettings::default());
+        assert!(matches!(load_report(&paths).1, LoadSource::Unreadable(_)));
+    }
+
+    #[test]
+    fn el_informe_dice_si_falta_si_se_leyo_bien_o_con_avisos() {
+        let paths = Paths::new(temp_dir("settings-informe"));
+        assert_eq!(load_report(&paths).1, LoadSource::Missing);
+
+        save(&paths, &AppSettings::default()).unwrap();
+        assert_eq!(load_report(&paths).1, LoadSource::Ok);
+
+        // Un campo con el tipo equivocado: se conserva el resto y se avisa.
+        fs::write(paths.settings_file(), r#"{ "Language": "en", "DefaultUsername": null, "ShowSplash": false }"#).unwrap();
+        let (s, source) = load_report(&paths);
+        assert!(matches!(source, LoadSource::Lenient(_)), "{source:?}");
+        assert_eq!(s.language, "en");
+        assert!(!s.show_splash);
+        assert_eq!(s.default_username, "Player");
+        assert!(source.describe().contains("con avisos"));
     }
 }
