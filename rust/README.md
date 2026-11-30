@@ -12,7 +12,7 @@ No hace falta compilar nada en la PC: todo se compila y se prueba en GitHub Acti
 |---|---|
 | `velin-core/` | El núcleo sin pantallas (equivalente a `Velin.Core` en C#). Modelos, ajustes, idiomas, temas, instancias. |
 | `velin-ui/` | La **interfaz propia** de Velin: colores, formas (bordes redondeados, degradados), texto (`fontdue`) y widgets (botón, lista). No sabe nada del sistema operativo: dibuja sobre un búfer de píxeles y recibe eventos ya traducidos. |
-| `proto-propio/` | Prototipo de la ventana principal con la interfaz propia: ventana con `winit` y píxeles por software con `softbuffer` (sin GPU). Su pantalla es una biblioteca que se prueba sin abrir ventanas. |
+| `proto-propio/` | Prototipo con la interfaz propia: ventana con `winit` y píxeles por software con `softbuffer` (sin GPU), el portapapeles con `arboard` y dos pantallas (principal y Ajustes). Las pantallas son una biblioteca que se prueba sin abrir ventanas. |
 | `assets/` | Archivos que solo usa la versión en Rust: `OpenSans-Latin.ttf` (la fuente "normal", recortada a 45 KB) y su licencia. |
 | `proto-slint/` | Prototipo con **Slint** (renderizador por software). Quedó como plan B y como punto de comparación (medido: ~1,3 a 7,5 MB de RAM, `.exe` de 7,1 MB). |
 
@@ -59,5 +59,7 @@ Lo que sigue (por tandas, cada una se verifica en Actions antes de pasar a la si
 - [ ] Lanzamiento del juego (`GameLauncher`, argumentos de JVM)
 - [ ] Cuentas y login de Microsoft (cifrado de tokens: DPAPI en Windows)
 - [x] Interfaz propia, base: `velin-ui` (colores, formas, texto, botón, lista con scroll) + prototipo `proto-propio`
-- [ ] Más widgets (caja de texto con edición, desplegable, casilla, menús, diálogos) y las ventanas de Velin
+- [x] Widgets de entrada en `velin-ui`: caja de texto (cursor, selección con teclado y mouse, doble clic, arrastrar, copiar / cortar / pegar, AltGr, solo dígitos, scroll horizontal), casilla, desplegable (con scroll, teclado y rueda) y un `Form` que maneja foco, Tab, listas abiertas y el parpadeo del cursor
+- [x] Pantalla de Ajustes de prueba (`proto-propio`): idioma, tema, estilo, usuario, RAM, key de CurseForge y casillas; guarda el mismo `settings.json` que el C#
+- [ ] Menús contextuales, diálogos, barra de progreso y las demás ventanas de Velin
 - [ ] Idiomas con alfabetos no latinos (coreano, japonés, chino, ruso...): se pueden dejar para después o sacar si complican; con español e inglés alcanza

@@ -75,6 +75,13 @@ impl TextEngine {
         line / scale
     }
 
+    /// Cuánto avanza el cursor al escribir ese carácter, en unidades lógicas.
+    pub fn advance(&mut self, font: FontId, ch: char, size: f32, scale: f32) -> f32 {
+        let (key_px, px) = Self::quantize(size * scale);
+        self.ensure_glyph(font, ch, key_px, px);
+        self.cache[&(font, ch, key_px)].advance / scale
+    }
+
     /// Ancho del texto en unidades lógicas (el de la línea más ancha si hay saltos de línea).
     pub fn measure(&mut self, font: FontId, text: &str, size: f32, scale: f32) -> f32 {
         let (key_px, px) = Self::quantize(size * scale);

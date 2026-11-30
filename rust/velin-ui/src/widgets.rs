@@ -98,12 +98,14 @@ pub struct ListView {
     /// Cuánto se bajó la lista (unidades lógicas).
     pub scroll: f32,
     pub row_height: f32,
+    /// true = la línea principal se escribe con la fuente "normal" (para desplegables); false = con la principal de Velin.
+    pub plain_main: bool,
 }
 
 impl ListView {
     pub fn new(rect: Rect, items: Vec<String>) -> ListView {
         let selected = if items.is_empty() { None } else { Some(0) };
-        ListView { rect, items, selected, hovered: None, scroll: 0.0, row_height: 46.0 }
+        ListView { rect, items, selected, hovered: None, scroll: 0.0, row_height: 46.0, plain_main: false }
     }
 
     pub fn content_height(&self) -> f32 {
@@ -189,8 +191,10 @@ impl ListView {
             let detail = parts.next();
 
             let max_width = self.rect.w - 28.0;
-            let name = text.ellipsize(fonts.ui, name, 13.0, scale, max_width);
-            text.draw(canvas, fonts.ui, &name, row.x + 10.0, row.y + 6.0, 13.0, main_color);
+            let main_font = if self.plain_main { fonts.plain } else { fonts.ui };
+            let name = text.ellipsize(main_font, name, 13.0, scale, max_width);
+            let name_y = if self.plain_main { row.y + (self.row_height - text.line_height(main_font, 13.0, scale)) / 2.0 } else { row.y + 6.0 };
+            text.draw(canvas, main_font, &name, row.x + 10.0, name_y, 13.0, main_color);
             if let Some(detail) = detail {
                 let detail = text.ellipsize(fonts.plain, detail, 10.5, scale, max_width);
                 let y = row.y + 6.0 + text.line_height(fonts.ui, 13.0, scale);

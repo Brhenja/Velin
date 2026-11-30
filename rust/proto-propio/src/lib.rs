@@ -2,3 +2,4 @@
 //! sobre un `Canvas`. Por eso se puede probar sin abrir ninguna ventana.
 
 pub mod screen;
+pub mod settings_screen;

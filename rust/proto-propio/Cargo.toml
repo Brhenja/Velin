@@ -10,3 +10,5 @@ velin-ui = { path = "../velin-ui" }
 # Ventana y eventos (Windows, Linux X11 y Wayland) y presentación de los píxeles por software (sin GPU).
 winit = "0.30"
 softbuffer = "0.4"
+# Portapapeles del sistema (Windows, X11 y Wayland). Solo texto: sin las funciones de imágenes.
+arboard = { version = "3", default-features = false }

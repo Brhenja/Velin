@@ -179,6 +179,33 @@ impl<'a> Canvas<'a> {
         self.paint_rounded(rect, radius, |_| color, Some(w_px));
     }
 
+    /// Una línea con puntas redondeadas y bordes suaves (para tildes, flechitas, etc.). Coordenadas y grosor en unidades lógicas.
+    pub fn stroke_line(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, width: f32, color: Color) {
+        let s = self.scale;
+        let (ax, ay, bx, by) = (x0 * s, y0 * s, x1 * s, y1 * s);
+        let half = (width * s).max(1.0) / 2.0;
+        let (cx0, cy0, cx1, cy1) = self.clip;
+        let px_start = ((ax.min(bx) - half - 1.0).floor() as i32).max(cx0);
+        let px_end = ((ax.max(bx) + half + 1.0).ceil() as i32).min(cx1);
+        let py_start = ((ay.min(by) - half - 1.0).floor() as i32).max(cy0);
+        let py_end = ((ay.max(by) + half + 1.0).ceil() as i32).min(cy1);
+        let (dx, dy) = (bx - ax, by - ay);
+        let length_sq = dx * dx + dy * dy;
+        for py in py_start..py_end {
+            for px in px_start..px_end {
+                let (fx, fy) = (px as f32 + 0.5, py as f32 + 0.5);
+                // Distancia del centro del píxel al segmento.
+                let t = if length_sq <= f32::EPSILON { 0.0 } else { (((fx - ax) * dx + (fy - ay) * dy) / length_sq).clamp(0.0, 1.0) };
+                let dist = (fx - (ax + t * dx)).hypot(fy - (ay + t * dy));
+                let coverage = (0.5 - (dist - half)).clamp(0.0, 1.0);
+                if coverage > 0.0 {
+                    let index = py as usize * self.width + px as usize;
+                    self.pixels[index] = blend(self.pixels[index], color, coverage);
+                }
+            }
+        }
+    }
+
     // Pinta un rectángulo redondeado. El color puede cambiar de una fila a otra (degradado) pero no dentro de una fila.
     // `ring` = Some(grosor en píxeles) pinta solo el aro.
     //

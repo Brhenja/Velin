@@ -4,10 +4,20 @@
 
 pub mod canvas;
 pub mod color;
+pub mod controls;
+pub mod editor;
+pub mod form;
+pub mod input;
 pub mod text;
+pub mod textbox;
 pub mod widgets;
 
 pub use canvas::{Canvas, Rect};
 pub use color::Color;
+pub use controls::{Checkbox, Dropdown, DropdownHit};
+pub use editor::TextEditor;
+pub use form::{Control, Form, FormEvent, Label};
+pub use input::{Clipboard, Key, KeyResult, MemoryClipboard, Modifiers};
 pub use text::{FontId, TextEngine};
+pub use textbox::{InputFilter, TextBox, TextCtx};
 pub use widgets::{Button, ButtonStyle, ListView, UiFonts, UiTheme};
