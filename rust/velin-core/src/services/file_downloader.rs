@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use sha1::{Digest, Sha1};
 
+use super::cancel::CancelToken;
 use super::http::HttpClient;
 use super::ids::new_guid_n;
 
@@ -21,11 +22,22 @@ pub struct DownloadOptions {
     pub attempts: u32,
     /// Espera entre intentos: `retry_delay_ms * número de intento`.
     pub retry_delay_ms: u64,
+    /// Para poder cancelar desde otro hilo. Una descarga cancelada no se reintenta.
+    pub cancel: Option<CancelToken>,
+}
+
+/// El mensaje de error de una descarga cancelada.
+pub const CANCELLED: &str = "cancelado";
+
+impl DownloadOptions {
+    fn cancelled(&self) -> bool {
+        self.cancel.as_ref().map(|c| c.is_cancelled()).unwrap_or(false)
+    }
 }
 
 impl Default for DownloadOptions {
     fn default() -> Self {
-        DownloadOptions { expected_sha1: None, expected_size: 0, attempts: 3, retry_delay_ms: 500 }
+        DownloadOptions { expected_sha1: None, expected_size: 0, attempts: 3, retry_delay_ms: 500, cancel: None }
     }
 }
 
@@ -80,6 +92,10 @@ pub fn download(
                 let _ = fs::remove_file(&tmp);
             }
         }
+        if options.cancelled() {
+            last = CANCELLED.to_string();
+            break;
+        }
         if attempt < attempts {
             thread::sleep(Duration::from_millis(options.retry_delay_ms * attempt as u64));
         }
@@ -94,6 +110,9 @@ fn try_once(
     options: &DownloadOptions,
     progress: &mut dyn FnMut(u64, Option<u64>),
 ) -> Result<(), String> {
+    if options.cancelled() {
+        return Err(CANCELLED.to_string());
+    }
     let (mut reader, total) = client.get_reader(url).map_err(|e| e.to_string())?;
     let mut file = fs::File::create(tmp).map_err(|e| e.to_string())?;
     let mut hasher = Sha1::new();
@@ -101,6 +120,9 @@ fn try_once(
     let mut written: u64 = 0;
 
     loop {
+        if options.cancelled() {
+            return Err(CANCELLED.to_string());
+        }
         let read = reader.read(&mut buffer).map_err(|e| e.to_string())?;
         if read == 0 {
             break;
@@ -219,6 +241,22 @@ mod tests {
         let dest = dir.join("a.bin");
         let error = download(&HttpClient::new(), &format!("{base}/f"), &dest, &quick(), &mut |_, _| {}).unwrap_err();
         assert!(error.to_string().starts_with("No se pudo descargar "), "{error}");
+        assert!(!dest.exists());
+        assert_eq!(part_files(&dir), 0);
+    }
+
+    #[test]
+    fn una_descarga_cancelada_no_se_reintenta_ni_deja_archivos() {
+        let base = start_server(vec![(200, b"datos".to_vec())]);
+        let dir = temp_dir("descarga-cancelada");
+        let dest = dir.join("a.bin");
+        let token = CancelToken::new();
+        token.cancel();
+        let options = DownloadOptions { cancel: Some(token), attempts: 5, retry_delay_ms: 1000, ..DownloadOptions::default() };
+        let started = std::time::Instant::now();
+        let error = download(&HttpClient::new(), &format!("{base}/f"), &dest, &options, &mut |_, _| {}).unwrap_err();
+        assert_eq!(error.message, CANCELLED);
+        assert!(started.elapsed() < Duration::from_millis(900), "esperó entre intentos aunque estaba cancelada");
         assert!(!dest.exists());
         assert_eq!(part_files(&dir), 0);
     }

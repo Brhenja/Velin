@@ -12,3 +12,5 @@ serde_json = "1"
 ureq = { version = "2", default-features = false, features = ["tls"] }
 # Verificación de las descargas (SHA1).
 sha1 = "0.10"
+# Extraer los .zip de nativos y de Java (y, más adelante, leer modpacks).
+zip = { version = "2", default-features = false, features = ["deflate"] }

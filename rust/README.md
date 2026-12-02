@@ -54,7 +54,9 @@ Núcleo (`velin-core`), lo que ya está:
 
 Lo que sigue (por tandas, cada una se verifica en Actions antes de pasar a la siguiente):
 
-- [ ] Descarga de Minecraft (versiones, librerías, assets), loaders (Fabric, Quilt, Forge, NeoForge) y Java
+- [x] Descarga de Minecraft: versiones (con caché), cliente, librerías con reglas por sistema, nativos, assets en 16 hilos, todo verificado (SHA1 y tamaño), con reintentos y cancelación
+- [x] Loaders: versiones de Fabric, Quilt, Forge y NeoForge (incluido el esquema viejo de 1.20.1); perfiles de Fabric y Quilt; instalador de Forge y NeoForge corrido con Java 21
+- [x] Java: descarga de Temurin (Windows; Linux queda para cuando haya un descompresor de .tar.gz) y búsqueda del ejecutable
 - [ ] Mods, modpacks, contenido (`ModManager`, `ContentSources`, `ModpackImporter`...)
 - [ ] Lanzamiento del juego (`GameLauncher`, argumentos de JVM)
 - [ ] Cuentas y login de Microsoft (cifrado de tokens: DPAPI en Windows)
