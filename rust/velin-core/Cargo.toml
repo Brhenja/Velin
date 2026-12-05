@@ -14,3 +14,5 @@ ureq = { version = "2", default-features = false, features = ["tls"] }
 sha1 = "0.10"
 # Extraer los .zip de nativos y de Java (y, más adelante, leer modpacks).
 zip = { version = "2", default-features = false, features = ["deflate"] }
+# UUID de las cuentas offline (MD5 de "OfflinePlayer:<nombre>", igual que hace el juego).
+md5 = "0.7"

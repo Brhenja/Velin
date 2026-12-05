@@ -58,7 +58,7 @@ Lo que sigue (por tandas, cada una se verifica en Actions antes de pasar a la si
 - [x] Loaders: versiones de Fabric, Quilt, Forge y NeoForge (incluido el esquema viejo de 1.20.1); perfiles de Fabric y Quilt; instalador de Forge y NeoForge corrido con Java 21
 - [x] Java: descarga de Temurin (Windows; Linux queda para cuando haya un descompresor de .tar.gz) y búsqueda del ejecutable
 - [ ] Mods, modpacks, contenido (`ModManager`, `ContentSources`, `ModpackImporter`...)
-- [ ] Lanzamiento del juego (`GameLauncher`, argumentos de JVM)
+- [x] Lanzamiento del juego (tanda 6): `system_info`, `java_info` (JavaScanner), `java_args_builder`, `launch_log`, `custom_jar` y `game_launcher` (`Launcher::prepare` / `launch`, `RunningGame`); cuenta offline por ahora
 - [ ] Cuentas y login de Microsoft (cifrado de tokens: DPAPI en Windows)
 - [x] Interfaz propia, base: `velin-ui` (colores, formas, texto, botón, lista con scroll) + prototipo `proto-propio`
 - [x] Widgets de entrada en `velin-ui`: caja de texto (cursor, selección con teclado y mouse, doble clic, arrastrar, copiar / cortar / pegar, AltGr, solo dígitos, scroll horizontal), casilla, desplegable (con scroll, teclado y rueda) y un `Form` que maneja foco, Tab, listas abiertas y el parpadeo del cursor
