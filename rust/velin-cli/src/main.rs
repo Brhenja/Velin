@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::Instant;
 
 use velin_core::models::{Account, AppSettings, Instance, ModLoader};
-use velin_core::services::account_manager::AccountManager;
+use velin_core::services::account_manager::{default_after_adding, AccountManager};
 use velin_core::services::cancel::CancelToken;
 use velin_core::services::game_launcher::Launcher;
 use velin_core::services::http::HttpClient;
@@ -19,6 +19,7 @@ use velin_core::services::loader_versions::LoaderVersionsApi;
 use velin_core::services::microsoft_auth::MicrosoftAuth;
 use velin_core::services::minecraft_downloader::{MinecraftDownloader, Reporter};
 use velin_core::services::paths::Paths;
+use velin_core::services::process_priority::ProcessPriority;
 use velin_core::services::settings;
 use velin_core::services::time_util;
 
@@ -30,8 +31,10 @@ Instancias
   crear <nombre> <version-mc> [loader] [version-del-loader]
                                           loader: vanilla (por defecto), fabric, quilt, forge o neoforge.
                                           Si no se da la versión del loader se usa la más nueva.
-  jugar <instancia> [--cuenta <id|nombre>]
-                                          Descarga lo que falte y arranca Minecraft
+  jugar <instancia> [--cuenta <id|nombre>] [--prioridad normal|superior|alta]
+                                          Descarga lo que falte y arranca Minecraft. La prioridad (solo Windows) es
+                                          la que le da el sistema al juego frente a otros programas; por defecto
+                                          normal. Se puede dejar fija con "GamePriority" en settings.json.
   log <instancia> [lineas]                Últimas líneas del log del último lanzamiento (40 por defecto)
 
 Cuentas
@@ -111,18 +114,29 @@ fn pick_account<'a>(accounts: &'a [Account], text: &str) -> Option<&'a Account> 
         .or_else(|| accounts.iter().find(|a| a.username.eq_ignore_ascii_case(text)))
 }
 
-/// `jugar <instancia> [--cuenta <x>]` -> (instancia, cuenta).
-fn parse_play_args(args: &[String]) -> Result<(String, Option<String>), String> {
+/// Lo que se pide en `jugar`.
+#[derive(Debug, PartialEq, Eq)]
+struct PlayArgs {
+    instance: String,
+    account: Option<String>,
+    priority: Option<ProcessPriority>,
+}
+
+/// `jugar <instancia> [--cuenta <x>] [--prioridad <p>]`.
+fn parse_play_args(args: &[String]) -> Result<PlayArgs, String> {
     let mut instance: Option<String> = None;
     let mut account: Option<String> = None;
+    let mut priority: Option<ProcessPriority> = None;
     let mut i = 0;
     while i < args.len() {
         let arg = args[i].as_str();
-        if arg == "--cuenta" {
+        if arg == "--cuenta" || arg == "--prioridad" {
             i += 1;
-            match args.get(i) {
-                Some(value) => account = Some(value.clone()),
-                None => return Err("Falta el valor de --cuenta.".to_string()),
+            let value = args.get(i).ok_or_else(|| format!("Falta el valor de {arg}."))?;
+            if arg == "--cuenta" {
+                account = Some(value.clone());
+            } else {
+                priority = Some(ProcessPriority::parse(value).ok_or_else(|| format!("No conozco la prioridad \"{value}\". Opciones: normal, superior, alta."))?);
             }
         } else if instance.is_none() {
             instance = Some(arg.to_string());
@@ -132,8 +146,8 @@ fn parse_play_args(args: &[String]) -> Result<(String, Option<String>), String> 
         i += 1;
     }
     match instance {
-        Some(name) => Ok((name, account)),
-        None => Err("Uso: velin-cli jugar <instancia> [--cuenta <id|nombre>]".to_string()),
+        Some(instance) => Ok(PlayArgs { instance, account, priority }),
+        None => Err("Uso: velin-cli jugar <instancia> [--cuenta <id|nombre>] [--prioridad normal|superior|alta]".to_string()),
     }
 }
 
@@ -248,11 +262,12 @@ fn cmd_accounts() -> Result<(), String> {
     Ok(())
 }
 
-/// La primera cuenta que se agrega queda como predeterminada (así `jugar` la usa sin más).
-fn make_default_if_none(ctx: &Ctx, account: &Account) -> Result<(), String> {
-    if ctx.settings.default_account_id.is_empty() {
+/// Decide (con la regla del núcleo) si la cuenta recién agregada pasa a ser la predeterminada, y lo guarda.
+fn update_default_account(ctx: &Ctx, manager: &AccountManager, added: &Account) -> Result<(), String> {
+    let all = manager.load_all();
+    if let Some(id) = default_after_adding(&ctx.settings.default_account_id, &all, added) {
         let mut settings = ctx.settings.clone();
-        settings.default_account_id = account.id.clone();
+        settings.default_account_id = id;
         settings::save(&ctx.paths, &settings).map_err(|e| format!("No se pudieron guardar los ajustes: {e}"))?;
         println!("Quedó como cuenta predeterminada.");
     }
@@ -262,9 +277,10 @@ fn make_default_if_none(ctx: &Ctx, account: &Account) -> Result<(), String> {
 fn cmd_offline_account(args: &[String]) -> Result<(), String> {
     let name = args.first().ok_or_else(|| "Uso: velin-cli cuenta-offline <nombre>".to_string())?;
     let ctx = context()?;
-    let account = AccountManager::new(ctx.paths.clone()).add_offline(name)?;
+    let manager = AccountManager::new(ctx.paths.clone());
+    let account = manager.add_offline(name)?;
     println!("Cuenta offline agregada: {} ({})", account.display(), account.id);
-    make_default_if_none(&ctx, &account)
+    update_default_account(&ctx, &manager, &account)
 }
 
 fn cmd_microsoft_account() -> Result<(), String> {
@@ -278,9 +294,10 @@ fn cmd_microsoft_account() -> Result<(), String> {
     open_in_browser(&info.verification_uri);
 
     let result = auth.complete_device_flow(&info, &CancelToken::new())?;
-    let account = AccountManager::new(ctx.paths.clone()).add_or_update_microsoft(&result)?;
+    let manager = AccountManager::new(ctx.paths.clone());
+    let account = manager.add_or_update_microsoft(&result)?;
     println!("\nListo: {} ({})", account.display(), account.id);
-    make_default_if_none(&ctx, &account)
+    update_default_account(&ctx, &manager, &account)
 }
 
 fn cmd_default_account(args: &[String]) -> Result<(), String> {
@@ -328,8 +345,12 @@ fn cmd_log(args: &[String]) -> Result<(), String> {
 }
 
 fn cmd_play(args: &[String]) -> Result<(), String> {
-    let (name, account_arg) = parse_play_args(args)?;
-    let ctx = context()?;
+    let play = parse_play_args(args)?;
+    let (name, account_arg) = (play.instance, play.account);
+    let mut ctx = context()?;
+    if let Some(priority) = play.priority {
+        ctx.settings.game_priority = priority.setting_name().to_string(); // solo para este lanzamiento: no se guarda
+    }
     let list = instances::load_all(&ctx.paths);
     let mut instance =
         find_instance(&list, &name).cloned().ok_or_else(|| format!("No existe la instancia \"{name}\". Mirá las que hay con: velin-cli instancias"))?;
@@ -433,12 +454,22 @@ mod tests {
 
     #[test]
     fn los_argumentos_de_jugar() {
-        assert_eq!(parse_play_args(&strings(&["Mundo"])), Ok(("Mundo".to_string(), None)));
-        assert_eq!(parse_play_args(&strings(&["Mundo", "--cuenta", "Notch"])), Ok(("Mundo".to_string(), Some("Notch".to_string()))));
-        assert_eq!(parse_play_args(&strings(&["--cuenta", "Notch", "Mundo"])), Ok(("Mundo".to_string(), Some("Notch".to_string()))));
+        let solo = |name: &str| PlayArgs { instance: name.to_string(), account: None, priority: None };
+        assert_eq!(parse_play_args(&strings(&["Mundo"])), Ok(solo("Mundo")));
+        assert_eq!(
+            parse_play_args(&strings(&["Mundo", "--cuenta", "Notch"])),
+            Ok(PlayArgs { instance: "Mundo".to_string(), account: Some("Notch".to_string()), priority: None })
+        );
+        assert_eq!(
+            parse_play_args(&strings(&["--prioridad", "alta", "--cuenta", "Notch", "Mundo"])),
+            Ok(PlayArgs { instance: "Mundo".to_string(), account: Some("Notch".to_string()), priority: Some(ProcessPriority::High) })
+        );
+        assert_eq!(parse_play_args(&strings(&["Mundo", "--prioridad", "superior"])).unwrap().priority, Some(ProcessPriority::AboveNormal));
         assert!(parse_play_args(&[]).unwrap_err().contains("Uso:"));
         assert!(parse_play_args(&strings(&["--cuenta", "x"])).unwrap_err().contains("Uso:"));
-        assert!(parse_play_args(&strings(&["Mundo", "--cuenta"])).unwrap_err().contains("Falta el valor"));
+        assert!(parse_play_args(&strings(&["Mundo", "--cuenta"])).unwrap_err().contains("Falta el valor de --cuenta"));
+        assert!(parse_play_args(&strings(&["Mundo", "--prioridad"])).unwrap_err().contains("Falta el valor de --prioridad"));
+        assert!(parse_play_args(&strings(&["Mundo", "--prioridad", "tiempo-real"])).unwrap_err().contains("No conozco la prioridad"));
         assert!(parse_play_args(&strings(&["Mi", "mundo"])).unwrap_err().contains("comillas"));
     }
 

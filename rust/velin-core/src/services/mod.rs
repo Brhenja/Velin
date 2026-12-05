@@ -26,6 +26,7 @@ pub mod modrinth_api;
 pub mod parallel;
 pub mod paths;
 pub mod platform;
+pub mod process_priority;
 pub mod secret_protector;
 pub mod settings;
 pub mod system_info;

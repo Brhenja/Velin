@@ -25,6 +25,7 @@ use super::launch_log::{self, LaunchLog};
 use super::minecraft_downloader::{MinecraftDownloader, Reporter, ResolvedProfile};
 use super::paths::Paths;
 use super::platform::{maven_name_to_path, rule_allows, Platform};
+use super::process_priority::ProcessPriority;
 use crate::models::version_manifest::MojangRule;
 use crate::models::{AppSettings, Instance, LaunchSession, ModLoader};
 
@@ -414,6 +415,8 @@ pub struct PreparedLaunch {
     pub warnings: Vec<String>,
     /// Por ejemplo: `Lanzamiento de "Mundo" (Minecraft 1.21.1, Fabric)`.
     pub description: String,
+    /// Prioridad del proceso del juego (solo se aplica en Windows).
+    pub priority: ProcessPriority,
 }
 
 impl PreparedLaunch {
@@ -433,7 +436,7 @@ impl PreparedLaunch {
         for warning in &self.warnings {
             log.line(&format!("[Velin] ADVERTENCIA: {}", warning.replace('\n', " ")));
         }
-        start_process(&self.java_exe, &self.command_args(), &self.game_dir, log)
+        start_process_with_priority(&self.java_exe, &self.command_args(), &self.game_dir, log, self.priority)
     }
 }
 
@@ -586,6 +589,7 @@ impl Launcher {
             log_path: log_path_for(&self.paths, instance),
             warnings: collected,
             description: format!("Lanzamiento de \"{}\" (Minecraft {}, {})", instance.name, instance.mc_version, instance.loader.name()),
+            priority: ProcessPriority::from_setting(&settings.game_priority),
         })
     }
 
@@ -687,6 +691,11 @@ fn pump<R: Read + Send + 'static>(reader: R, log: Arc<LaunchLog>) -> JoinHandle<
 
 /// Arranca un proceso con su salida redirigida al log. Escribe en el log el comando (con el accessToken oculto) y el separador de salida.
 pub fn start_process(exe: &Path, args: &[String], work_dir: &Path, log: Arc<LaunchLog>) -> Result<RunningGame, String> {
+    start_process_with_priority(exe, args, work_dir, log, ProcessPriority::Normal)
+}
+
+/// Igual, con la prioridad que se pida para el proceso (en Windows; en los demás sistemas se ignora).
+pub fn start_process_with_priority(exe: &Path, args: &[String], work_dir: &Path, log: Arc<LaunchLog>, priority: ProcessPriority) -> Result<RunningGame, String> {
     log.line("[Velin] Comando:");
     log.line(&launch_log::format_command(&exe.to_string_lossy(), args));
     log.line("[Velin] --- Salida del proceso ---");
@@ -696,8 +705,11 @@ pub fn start_process(exe: &Path, args: &[String], work_dir: &Path, log: Arc<Laun
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW: sin ventana de consola (si se usa java.exe en vez de javaw.exe)
+        // CREATE_NO_WINDOW (sin ventana de consola si se usa java.exe en vez de javaw.exe) + la clase de prioridad pedida.
+        command.creation_flags(0x0800_0000 | priority.windows_flag());
     }
+    #[cfg(not(windows))]
+    let _ = priority;
 
     let mut child = match command.spawn() {
         Ok(child) => child,
@@ -1337,6 +1349,44 @@ mod tests {
         game.kill().unwrap();
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn en_windows_el_juego_arranca_con_la_prioridad_pedida() {
+        use std::os::windows::io::AsRawHandle;
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetPriorityClass(process: *mut std::ffi::c_void) -> u32;
+        }
+        let exe = std::env::current_exe().unwrap();
+        let args = strings(&["--ignored", "--exact", "services::game_launcher::tests::proceso_dormido_para_la_prueba_de_kill", "--nocapture"]);
+        for (priority, expected) in [(ProcessPriority::Normal, 0x20u32), (ProcessPriority::AboveNormal, 0x8000), (ProcessPriority::High, 0x80)] {
+            let dir = temp_dir("proc-prioridad");
+            let log = Arc::new(LaunchLog::create(&dir.join("p.log")).unwrap());
+            let mut game = start_process_with_priority(&exe, &args, &dir, log, priority).unwrap();
+            // SAFETY: el handle es del proceso hijo, que sigue vivo (duerme hasta que se lo corta).
+            let class = unsafe { GetPriorityClass(game.child.as_raw_handle()) };
+            game.kill().unwrap();
+            game.wait().unwrap();
+            assert_eq!(class, expected, "{priority:?}");
+        }
+    }
+
+    #[test]
+    fn la_prioridad_sale_de_los_ajustes() {
+        let fx = fixture("launch-prioridad");
+        let mut inst = instance("1.21.1");
+        inst.java_path = path_str(&fx.fake_java);
+        let mut settings = test_settings();
+        let prepare = |s: &AppSettings| fx.launcher.prepare(&inst, s, &offline_session("Notch"), &Reporter::silent(), &CancelToken::new()).unwrap().priority;
+        assert_eq!(prepare(&settings), ProcessPriority::Normal);
+        settings.game_priority = "above".to_string();
+        assert_eq!(prepare(&settings), ProcessPriority::AboveNormal);
+        settings.game_priority = "high".to_string();
+        assert_eq!(prepare(&settings), ProcessPriority::High);
+        settings.game_priority = "cualquier-cosa".to_string();
+        assert_eq!(prepare(&settings), ProcessPriority::Normal);
+    }
+
     #[test]
     fn si_no_se_puede_iniciar_el_proceso_hay_un_error_y_queda_en_el_log() {
         let dir = temp_dir("proc-falla");
@@ -1364,6 +1414,7 @@ mod tests {
             log_path: dir.join("sub").join("velin-launch.log"),
             warnings: vec!["algo falló\ncon dos líneas".to_string()],
             description: "Lanzamiento de \"Prueba\" (Minecraft 1.21.1, Vanilla)".to_string(),
+            priority: ProcessPriority::Normal,
         };
         // main_class vacío: igual se agrega como argumento; el binario de pruebas lo toma como un filtro y no corre nada. Lo que importa es el log.
         let mut game = prepared.start().unwrap();

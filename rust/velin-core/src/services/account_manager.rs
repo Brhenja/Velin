@@ -151,6 +151,22 @@ impl AccountManager {
     }
 }
 
+/// ¿Qué cuenta tiene que quedar como predeterminada después de agregar `added`? `None` = no cambia nada.
+///
+/// Pasa a ser la predeterminada si no había ninguna (o la que había ya no existe) y también cuando se agrega una cuenta de Microsoft y
+/// la predeterminada actual es una offline: con una offline el juego deshabilita el multijugador, así que casi nunca es lo que se quiere.
+/// Una cuenta offline nunca le saca el lugar a una de Microsoft.
+pub fn default_after_adding(current_default: &str, accounts_after: &[Account], added: &Account) -> Option<String> {
+    if current_default == added.id {
+        return None;
+    }
+    match accounts_after.iter().find(|a| !current_default.is_empty() && a.id == current_default) {
+        None => Some(added.id.clone()),
+        Some(current) if !current.is_microsoft() && added.is_microsoft() => Some(added.id.clone()),
+        Some(_) => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -339,6 +355,30 @@ mod tests {
         vigente.mc_token_protected = "***".to_string();
         // (vigente pero ilegible: como `mc_token_protected` no está vacío, no se renueva y se avisa)
         assert!(m.session_for(Some(&vigente), &instance("x"), &auth_sin_red(), now).unwrap_err().contains("No se pudo leer la sesión guardada"));
+    }
+
+    #[test]
+    fn la_cuenta_nueva_pasa_a_ser_la_predeterminada_cuando_conviene() {
+        let offline = Account { id: "off".to_string(), kind: "offline".to_string(), username: "A".to_string(), ..Account::default() };
+        let offline2 = Account { id: "off2".to_string(), ..offline.clone() };
+        let microsoft = Account { id: "ms".to_string(), kind: "microsoft".to_string(), username: "B".to_string(), ..Account::default() };
+        let microsoft2 = Account { id: "ms2".to_string(), ..microsoft.clone() };
+        let todas = vec![offline.clone(), offline2.clone(), microsoft.clone(), microsoft2.clone()];
+        let nueva = |actual: &str, added: &Account| default_after_adding(actual, &todas, added);
+
+        // Sin predeterminada (o con una que ya no existe) la primera que se agrega lo es.
+        assert_eq!(nueva("", &offline), Some("off".to_string()));
+        assert_eq!(nueva("", &microsoft), Some("ms".to_string()));
+        assert_eq!(nueva("borrada", &offline), Some("off".to_string()));
+        // Una de Microsoft le gana a una offline.
+        assert_eq!(nueva("off", &microsoft), Some("ms".to_string()));
+        // Una offline no le saca el lugar a nadie.
+        assert_eq!(nueva("ms", &offline2), None);
+        assert_eq!(nueva("off", &offline2), None);
+        // Entre dos de Microsoft se queda la que estaba.
+        assert_eq!(nueva("ms", &microsoft2), None);
+        // Si ya es la predeterminada, no hay nada que cambiar.
+        assert_eq!(nueva("ms", &microsoft), None);
     }
 
     #[test]
