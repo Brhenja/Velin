@@ -187,7 +187,7 @@ pub(crate) mod test_support {
 
 #[cfg(test)]
 mod tests {
-    use super::test_support::{engine, font_bytes};
+    use super::test_support::engine;
     use super::*;
 
     /// La fuente "normal" de la versión en Rust (Open Sans recortada): carga y trae acentos, eñes, polaco, turco y cirílico.

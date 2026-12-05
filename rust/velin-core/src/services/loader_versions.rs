@@ -92,8 +92,10 @@ pub fn neoforge_versions_from_xml(xml: &str, mc_version: &str) -> Vec<String> {
             stable
         }
     } else {
-        // NeoForge versiona tipo "21.1.100" para Minecraft "1.21.1".
+        // NeoForge versiona tipo "21.1.100" para Minecraft "1.21.1". Para "1.21" (sin parche) son las "21.0.x": sin ese ".0" se
+        // mezclarían las versiones de todos los demás 1.21.x.
         let suffix = mc_version.strip_prefix("1.").unwrap_or(mc_version);
+        let suffix = if suffix.contains('.') { suffix.to_string() } else { format!("{suffix}.0") };
         let prefix = format!("{suffix}.");
         let matching: Vec<String> = all.into_iter().filter(|v| v.starts_with(&prefix)).collect();
         let stable: Vec<String> = matching.iter().filter(|v| !v.contains('-')).cloned().collect();
