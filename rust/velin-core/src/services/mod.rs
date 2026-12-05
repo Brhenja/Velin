@@ -1,6 +1,8 @@
+pub mod account_manager;
 pub mod app_info;
 pub mod args;
 pub mod atomic_file;
+pub mod base64;
 pub mod cancel;
 pub mod curseforge_api;
 pub mod custom_jar;
@@ -17,22 +19,25 @@ pub mod java_manager;
 pub mod language;
 pub mod launch_log;
 pub mod loader_versions;
+pub mod microsoft_auth;
 pub mod minecraft_downloader;
 pub mod mod_list_view;
 pub mod modrinth_api;
 pub mod parallel;
 pub mod paths;
 pub mod platform;
+pub mod secret_protector;
 pub mod settings;
 pub mod system_info;
 pub mod themes;
+pub mod time_util;
 pub mod version_compare;
 pub mod zip_util;
 
 #[cfg(test)]
 pub(crate) mod test_util {
     use std::io::{Read, Write};
-    use std::net::TcpListener;
+    use std::net::{TcpListener, TcpStream};
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -52,6 +57,35 @@ pub(crate) mod test_util {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("Velin").join("Assets")
     }
 
+    /// Lee un pedido HTTP entero: los encabezados y, si trae `Content-Length`, también el cuerpo (si no se lee, al cerrar la conexión el
+    /// cliente puede perder la respuesta).
+    fn read_request(stream: &mut TcpStream) -> Vec<u8> {
+        let mut received: Vec<u8> = Vec::new();
+        let mut buffer = [0u8; 4096];
+        let mut head_end: Option<usize> = None;
+        loop {
+            if head_end.is_none() {
+                head_end = received.windows(4).position(|w| w == b"\r\n\r\n").map(|i| i + 4);
+            }
+            if let Some(end) = head_end {
+                let head = String::from_utf8_lossy(&received[..end]).to_lowercase();
+                let wanted = head
+                    .lines()
+                    .find_map(|l| l.strip_prefix("content-length:").and_then(|v| v.trim().parse::<usize>().ok()))
+                    .unwrap_or(0);
+                if received.len() >= end + wanted {
+                    break;
+                }
+            }
+            let read = stream.read(&mut buffer).unwrap_or(0);
+            if read == 0 {
+                break;
+            }
+            received.extend_from_slice(&buffer[..read]);
+        }
+        received
+    }
+
     /// Un servidor HTTP de mentira en 127.0.0.1 para probar la red sin internet. Responde a cada pedido con el siguiente
     /// (estado, cuerpo) del plan; cuando se acaba el plan repite el último. Devuelve la dirección base ("http://127.0.0.1:puerto").
     pub fn start_server(plan: Vec<(u16, Vec<u8>)>) -> String {
@@ -64,18 +98,7 @@ pub(crate) mod test_util {
                     Ok(s) => s,
                     Err(_) => continue,
                 };
-                let mut received: Vec<u8> = Vec::new();
-                let mut buffer = [0u8; 4096];
-                loop {
-                    let read = stream.read(&mut buffer).unwrap_or(0);
-                    if read == 0 {
-                        break;
-                    }
-                    received.extend_from_slice(&buffer[..read]);
-                    if received.windows(4).any(|w| w == b"\r\n\r\n") {
-                        break;
-                    }
-                }
+                let _request = read_request(&mut stream);
                 let (status, body) = &plan[served.min(plan.len() - 1)];
                 served += 1;
                 let head = format!("HTTP/1.1 {} Respuesta\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", status, body.len());
@@ -100,18 +123,7 @@ pub(crate) mod test_util {
                     Ok(s) => s,
                     Err(_) => continue,
                 };
-                let mut received: Vec<u8> = Vec::new();
-                let mut buffer = [0u8; 4096];
-                loop {
-                    let read = stream.read(&mut buffer).unwrap_or(0);
-                    if read == 0 {
-                        break;
-                    }
-                    received.extend_from_slice(&buffer[..read]);
-                    if received.windows(4).any(|w| w == b"\r\n\r\n") {
-                        break;
-                    }
-                }
+                let received = read_request(&mut stream);
                 let request = String::from_utf8_lossy(&received).to_string();
                 let path = request.lines().next().and_then(|l| l.split_whitespace().nth(1)).unwrap_or("/").to_string();
                 let (status, body) = match table.iter().find(|(p, _, _)| *p == path) {

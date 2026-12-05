@@ -65,3 +65,19 @@ Lo que sigue (por tandas, cada una se verifica en Actions antes de pasar a la si
 - [x] Pantalla de Ajustes de prueba (`proto-propio`): idioma, tema, estilo, usuario, RAM, key de CurseForge y casillas; guarda el mismo `settings.json` que el C#
 - [ ] Menús contextuales, diálogos, barra de progreso y las demás ventanas de Velin
 - [ ] Idiomas con alfabetos no latinos (coreano, japonés, chino, ruso...): se pueden dejar para después o sacar si complican; con español e inglés alcanza
+
+## velin-cli (arrancar Minecraft sin interfaz)
+
+Ejecutable de consola para probar de punta a punta lo que ya hay en `velin-core`. Se baja de Actions (artefacto `velin-cli`). Usa la
+carpeta `data/` de al lado del `.exe` o la de la variable `VELIN_BASE_DIR` (para compartir datos con Velin 1.x).
+
+```
+velin-cli ayuda
+velin-cli cuenta-offline Notch          # o: velin-cli cuenta-microsoft
+velin-cli crear Prueba 1.21.1           # o: crear Prueba 1.21.1 fabric
+velin-cli jugar Prueba
+velin-cli log Prueba
+```
+
+- [x] Cuentas: `account_manager`, `microsoft_auth` (código de dispositivo), `secret_protector` (DPAPI en Windows; en Linux falta el llavero)
+- [ ] Login de Microsoft por navegador (PKCE), como en el C#

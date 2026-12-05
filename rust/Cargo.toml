@@ -2,7 +2,7 @@
 # Se compila en GitHub Actions (.github/workflows/rust.yml); no hace falta compilar nada en la PC local.
 [workspace]
 resolver = "2"
-members = ["velin-core", "velin-ui", "proto-slint", "proto-propio"]
+members = ["velin-core", "velin-ui", "velin-cli", "proto-slint", "proto-propio"]
 
 # Perfil de la release: ejecutable lo más chico posible. Tarda más en compilar, así que solo lo usa el workflow.
 [profile.release]

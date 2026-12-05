@@ -33,9 +33,9 @@ jobs:
         working-directory: rust
         run: cargo check --workspace --all-targets --message-format short
 
-      - name: Pruebas (núcleo, interfaz propia y prototipo propio)
+      - name: Pruebas (núcleo, interfaz propia, consola y prototipo propio)
         working-directory: rust
-        run: cargo test -p velin-core -p velin-ui -p proto-propio
+        run: cargo test -p velin-core -p velin-ui -p velin-cli -p proto-propio
 
   linux:
     name: Probar en Linux (portabilidad)
@@ -50,9 +50,9 @@ jobs:
           workspaces: rust
 
       # Lo que no depende de ninguna ventana tiene que andar igual en Linux.
-      - name: Pruebas del núcleo y de la interfaz propia
+      - name: Pruebas del núcleo, de la interfaz propia y de la consola
         working-directory: rust
-        run: cargo test -p velin-core -p velin-ui
+        run: cargo test -p velin-core -p velin-ui -p velin-cli
 
       # La capa de ventana (winit + softbuffer) en Linux: informativo, no frena nada si falla.
       - name: Compilar el prototipo propio en Linux
@@ -101,3 +101,33 @@ jobs:
         with:
           name: proto-propio
           path: proto-propio-dist
+
+  cli:
+    name: velin-cli (para probar el arranque de Minecraft)
+    needs: check
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+
+      - name: Compilar (release)
+        working-directory: rust
+        run: cargo build --release -p velin-cli
+
+      - name: Armar la carpeta
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path velin-cli-dist | Out-Null
+          Copy-Item rust/target/release/velin-cli.exe velin-cli-dist/
+          $kb = [math]::Round((Get-Item velin-cli-dist/velin-cli.exe).Length / 1KB)
+          "### velin-cli.exe: $kb KB" | Out-File -Append -FilePath $env:GITHUB_STEP_SUMMARY
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: velin-cli
+          path: velin-cli-dist

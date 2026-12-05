@@ -1,0 +1,8 @@
+[package]
+name = "velin-cli"
+version = "0.1.0"
+edition = "2021"
+description = "Velin 2.0 desde la consola: crear instancias, cuentas (offline y Microsoft) y arrancar Minecraft, sin interfaz gráfica."
+
+[dependencies]
+velin-core = { path = "../velin-core" }

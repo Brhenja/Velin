@@ -38,6 +38,24 @@ fn convert(error: ureq::Error) -> HttpError {
     }
 }
 
+/// Una respuesta con su estado y su cuerpo (ver `HttpClient::request_raw`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RawResponse {
+    pub status: u16,
+    pub body: String,
+}
+
+impl RawResponse {
+    pub fn is_success(&self) -> bool {
+        (200..300).contains(&self.status)
+    }
+}
+
+/// Arma el cuerpo de un formulario: `clave=valor&otra=otro valor` con todo escapado.
+pub fn form_body(fields: &[(&str, &str)]) -> String {
+    fields.iter().map(|(k, v)| format!("{}={}", escape_data_string(k), escape_data_string(v))).collect::<Vec<_>>().join("&")
+}
+
 /// Cliente HTTP de Velin: manda siempre el User-Agent de Velin y respeta el proxy de los ajustes.
 /// Es barato de clonar (comparte las conexiones).
 #[derive(Clone)]
@@ -111,6 +129,46 @@ impl HttpClient {
         }
     }
 
+    /// Como `send`, pero la respuesta se devuelve SIEMPRE con su estado y su cuerpo, también cuando es un error (400, 401, 404...).
+    /// Los servidores de login (Microsoft, Xbox, Minecraft) explican el motivo en el cuerpo de esas respuestas.
+    /// `body` es (tipo de contenido, texto). Solo falla si ni siquiera hubo respuesta.
+    pub fn request_raw(&self, method: &str, url: &str, headers: &[(&str, &str)], body: Option<(&str, &str)>) -> Result<RawResponse, HttpError> {
+        let mut request = self.agent.request(method, url);
+        for (name, value) in headers {
+            request = request.set(name, value);
+        }
+        let result = match body {
+            Some((content_type, text)) => request.set("Content-Type", content_type).send_string(text),
+            None => request.call(),
+        };
+        match result {
+            Ok(response) => {
+                let status = response.status();
+                let body = response.into_string().map_err(|e| HttpError::other(e.to_string()))?;
+                Ok(RawResponse { status, body })
+            }
+            Err(ureq::Error::Status(status, response)) => Ok(RawResponse { status, body: response.into_string().unwrap_or_default() }),
+            Err(ureq::Error::Transport(transport)) => Err(HttpError { status: None, message: transport.to_string() }),
+        }
+    }
+
+    /// POST de un formulario (`application/x-www-form-urlencoded`).
+    pub fn post_form_raw(&self, url: &str, fields: &[(&str, &str)]) -> Result<RawResponse, HttpError> {
+        let body = form_body(fields);
+        self.request_raw("POST", url, &[("Accept", "application/json")], Some(("application/x-www-form-urlencoded", body.as_str())))
+    }
+
+    /// POST de un JSON.
+    pub fn post_json_raw(&self, url: &str, json: &str, headers: &[(&str, &str)]) -> Result<RawResponse, HttpError> {
+        let mut all: Vec<(&str, &str)> = vec![("Accept", "application/json")];
+        all.extend_from_slice(headers);
+        self.request_raw("POST", url, &all, Some(("application/json", json)))
+    }
+
+    pub fn get_raw(&self, url: &str, headers: &[(&str, &str)]) -> Result<RawResponse, HttpError> {
+        self.request_raw("GET", url, headers, None)
+    }
+
     pub fn post_json(&self, url: &str, body: &str, headers: &[(&str, &str)]) -> Result<String, HttpError> {
         self.send("POST", url, headers, Some(body))
     }
@@ -181,6 +239,33 @@ mod tests {
         assert_eq!(ok["a"], 1);
         let mal: Result<serde_json::Value, HttpError> = client.get_json(&format!("{base}/b"), &[]);
         assert!(mal.unwrap_err().message.contains("respuesta no válida"));
+    }
+
+    #[test]
+    fn la_respuesta_cruda_trae_el_cuerpo_tambien_en_los_errores() {
+        let base = start_server(vec![
+            (400, br#"{"error":"authorization_pending"}"#.to_vec()),
+            (200, b"listo".to_vec()),
+            (404, Vec::new()),
+        ]);
+        let client = HttpClient::new();
+        let pending = client.post_form_raw(&format!("{base}/token"), &[("a", "1")]).unwrap();
+        assert_eq!(pending.status, 400);
+        assert!(!pending.is_success());
+        assert!(pending.body.contains("authorization_pending"));
+        let ok = client.post_json_raw(&format!("{base}/x"), "{\"k\":1}", &[("Authorization", "Bearer t")]).unwrap();
+        assert!(ok.is_success());
+        assert_eq!(ok.body, "listo");
+        let missing = client.get_raw(&format!("{base}/y"), &[]).unwrap();
+        assert_eq!((missing.status, missing.body.as_str()), (404, ""));
+        // Sin servidor no hay respuesta: ahí sí es un error.
+        assert_eq!(client.get_raw("http://127.0.0.1:1/", &[]).unwrap_err().status, None);
+    }
+
+    #[test]
+    fn el_cuerpo_de_un_formulario_va_escapado() {
+        assert_eq!(form_body(&[("client_id", "abc"), ("scope", "XboxLive.signin offline_access"), ("redirect", "http://x/y?z=1&w")]), "client_id=abc&scope=XboxLive.signin%20offline_access&redirect=http%3A%2F%2Fx%2Fy%3Fz%3D1%26w");
+        assert_eq!(form_body(&[]), "");
     }
 
     #[test]
