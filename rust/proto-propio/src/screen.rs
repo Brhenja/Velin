@@ -135,10 +135,10 @@ impl MainScreen {
         let mut form = Form::new(theme);
 
         // Arriba de la lista: + − engranaje, y el orden y el grupo (146 de ancho cada uno).
-        let small = |action: Action, x: f32, icon: IconKind| Control::Button(Button::new(rect(x, 12.0, 44.0, 30.0), "", ButtonStyle::Normal).with_icon(icon).with_font_size(13.0));
-        form.add(id_of(Action::Add), small(Action::Add, 12.0, IconKind::Plus));
-        form.add(id_of(Action::Remove), small(Action::Remove, 62.0, IconKind::Minus));
-        form.add(id_of(Action::Gear), small(Action::Gear, 112.0, IconKind::Gear));
+        let small = |x: f32, icon: IconKind| Control::Button(Button::new(rect(x, 12.0, 44.0, 30.0), "", ButtonStyle::Normal).with_icon(icon).with_font_size(13.0));
+        form.add(id_of(Action::Add), small(12.0, IconKind::Plus));
+        form.add(id_of(Action::Remove), small(62.0, IconKind::Minus));
+        form.add(id_of(Action::Gear), small(112.0, IconKind::Gear));
         form.add(ID_SORT, Control::Drop(Dropdown::new(rect(12.0, 48.0, 146.0, 24.0), texts.sorts.to_vec(), sort_index.min(2))));
         let group_index = group_index.min(groups.len().saturating_sub(1));
         form.add(ID_GROUP, Control::Drop(Dropdown::new(rect(166.0, 48.0, 146.0, 24.0), groups, group_index)));

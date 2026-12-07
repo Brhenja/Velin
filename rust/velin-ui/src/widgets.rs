@@ -377,34 +377,47 @@ mod tests {
     }
 
     #[test]
-    fn el_boton_primario_usa_el_color_de_acento() {
+    fn el_boton_tiene_el_aspecto_de_la_version_en_c_sharp() {
         let (mut text, font) = engine();
         let fonts = UiFonts { ui: font, plain: font };
         let theme = UiTheme::default();
         let mut buffer = vec![theme.bg.to_u32(); 220 * 60];
         let mut canvas = Canvas::new(&mut buffer, 220, 60, 1.0);
 
-        let mut b = Button::new(Rect::new(10.0, 10.0, 200.0, 40.0), "Ok", ButtonStyle::Primary);
+        let mut b = Button::new(Rect::new(10.0, 10.0, 200.0, 40.0), "Ok", ButtonStyle::Normal);
         b.draw(&mut canvas, &mut text, fonts, &theme, 14.0);
-        // A la izquierda del texto (centrado), el botón es del color de acento (con el degradado).
-        assert!(near(canvas.pixel(20, 30), theme.accent, 30), "{:06X}", canvas.pixel(20, 30));
+        // Relleno: degradé vertical del tema (a media altura, el punto medio entre los dos colores).
+        let medio = theme.button_top.mix(theme.button_bottom, 0.5);
+        assert!(near(canvas.pixel(20, 30), medio, 25), "{:06X}", canvas.pixel(20, 30));
+        // Borde de 1 px del color de acento, con esquinas rectas.
+        assert_eq!(canvas.pixel(10, 30), theme.accent.to_u32());
+        assert_eq!(canvas.pixel(10, 10), theme.accent.to_u32(), "la esquina es recta");
         // Afuera del botón sigue el fondo.
         assert_eq!(canvas.pixel(2, 30), theme.bg.to_u32());
 
-        // Con el mouse encima se aclara; apretado se oscurece; deshabilitado se apaga hacia el fondo.
+        // Con el mouse encima se aclara (tema oscuro); apretado se ve igual que con el mouse encima, como en el C#.
         let normal = canvas.pixel(20, 30) & 0xFF;
         b.hovered = true;
         b.draw(&mut canvas, &mut text, fonts, &theme, 14.0);
-        assert!((canvas.pixel(20, 30) & 0xFF) > normal);
+        let hover = canvas.pixel(20, 30) & 0xFF;
+        assert!(hover > normal);
         b.hovered = false;
         b.pressed = true;
         b.draw(&mut canvas, &mut text, fonts, &theme, 14.0);
-        assert!((canvas.pixel(20, 30) & 0xFF) < normal);
+        assert_eq!(canvas.pixel(20, 30) & 0xFF, hover);
         b.pressed = false;
+
+        // Deshabilitado: el borde se apaga hacia el fondo del botón.
         b.enabled = false;
         b.draw(&mut canvas, &mut text, fonts, &theme, 14.0);
-        let apagado = canvas.pixel(20, 30);
-        assert!(!near(apagado, theme.accent, 30), "{apagado:06X}");
+        assert_ne!(canvas.pixel(10, 30), theme.accent.to_u32());
+
+        // El estilo "Primary" ya no se distingue del normal: todos los botones se ven igual.
+        let mut a = vec![theme.bg.to_u32(); 220 * 60];
+        let mut c = vec![theme.bg.to_u32(); 220 * 60];
+        Button::new(Rect::new(10.0, 10.0, 200.0, 40.0), "Ok", ButtonStyle::Normal).draw(&mut Canvas::new(&mut a, 220, 60, 1.0), &mut text, fonts, &theme, 14.0);
+        Button::new(Rect::new(10.0, 10.0, 200.0, 40.0), "Ok", ButtonStyle::Primary).draw(&mut Canvas::new(&mut c, 220, 60, 1.0), &mut text, fonts, &theme, 14.0);
+        assert!(a == c);
     }
 
     #[test]

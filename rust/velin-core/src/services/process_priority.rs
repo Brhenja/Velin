@@ -39,10 +39,11 @@ impl ProcessPriority {
         }
     }
 
-    /// La bandera de `CreateProcess` que corresponde (0 = no se pide ninguna: queda la prioridad normal).
+    /// La bandera de `CreateProcess` que corresponde. `Normal` también pide su clase a propósito: si no se pidiera ninguna, el juego
+    /// heredaría la prioridad de quien lo lanza (que podría estar baja).
     pub fn windows_flag(self) -> u32 {
         match self {
-            ProcessPriority::Normal => 0,
+            ProcessPriority::Normal => 0x0000_0020, // NORMAL_PRIORITY_CLASS
             ProcessPriority::AboveNormal => 0x0000_8000, // ABOVE_NORMAL_PRIORITY_CLASS
             ProcessPriority::High => 0x0000_0080,        // HIGH_PRIORITY_CLASS
         }
@@ -78,7 +79,7 @@ mod tests {
         for p in [ProcessPriority::Normal, ProcessPriority::AboveNormal, ProcessPriority::High] {
             assert_eq!(ProcessPriority::parse(p.setting_name()), Some(p));
         }
-        assert_eq!(ProcessPriority::Normal.windows_flag(), 0);
+        assert_eq!(ProcessPriority::Normal.windows_flag(), 0x20);
         assert_eq!(ProcessPriority::AboveNormal.windows_flag(), 0x8000);
         assert_eq!(ProcessPriority::High.windows_flag(), 0x80);
     }
