@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use proto_propio::screen::{Action, MainEvent, MainScreen, Texts, WINDOW_HEIGHT, WINDOW_WIDTH};
-use proto_propio::settings_screen::{SettingsScreen, ID_CANCEL, ID_SAVE};
+use proto_propio::settings_screen::{SettingsScreen, ID_CANCEL, ID_SAVE, ID_THEME};
 use velin_core::models::{AppSettings, Instance, ThemeDefinition};
 use velin_core::services::account_manager::AccountManager;
 use velin_core::services::cancel::CancelToken;
@@ -18,7 +18,7 @@ use velin_core::services::language::{self, LanguageInfo, Localization};
 use velin_core::services::microsoft_auth::MicrosoftAuth;
 use velin_core::services::minecraft_downloader::Reporter;
 use velin_core::services::paths::Paths;
-use velin_core::services::{instance_view, instances, settings, themes, time_util};
+use velin_core::services::{font_choices, instance_view, instances, settings, themes, time_util};
 use velin_ui::{Canvas, Clipboard, Color, FormEvent, Key, Modifiers, RgbaImage, TextCtx, TextEngine, UiFonts, UiTheme};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
@@ -233,19 +233,7 @@ impl App {
         let mut text = TextEngine::new();
         let fonts = load_fonts(&paths, &mut text);
 
-        let texts = Texts {
-            play: loc.t("btn_play"),
-            mods: loc.t("ic_mods"),
-            modpacks: loc.t("ic_modpacks"),
-            content: loc.t("btn_content"),
-            open_folder: loc.t("btn_open_folder"),
-            vault: loc.t("btn_vault"),
-            settings: loc.t("btn_settings"),
-            accounts: loc.t("btn_accounts"),
-            cancel: loc.t("btn_cancel"),
-            sorts: [loc.t("sort_name"), loc.t("sort_last"), loc.t("sort_time")],
-        };
-        let screen = MainScreen::new(&texts, ui_theme.clone(), &loc.t("main_title"), Some(RgbaImage::velin_icon()), Vec::new(), instance_view::sort_index(&app_settings.instance_sort), vec![loc.t("group_all")], 0);
+        let screen = App::build_main_screen(&loc, &ui_theme, &app_settings);
 
         let mut app = App {
             window: None,
@@ -278,6 +266,67 @@ impl App {
         let group = app.app_settings.group_filter.clone();
         app.reload_instances(None, Some(group));
         app
+    }
+
+    /// Los textos de la ventana principal en el idioma elegido.
+    fn make_texts(loc: &Localization) -> Texts {
+        Texts {
+            play: loc.t("btn_play"),
+            mods: loc.t("ic_mods"),
+            modpacks: loc.t("ic_modpacks"),
+            content: loc.t("btn_content"),
+            open_folder: loc.t("btn_open_folder"),
+            vault: loc.t("btn_vault"),
+            settings: loc.t("btn_settings"),
+            accounts: loc.t("btn_accounts"),
+            cancel: loc.t("btn_cancel"),
+            new_instance: loc.t("btn_new_instance"),
+            import: loc.t("btn_import"),
+            check_updates: loc.t("btn_check_updates"),
+            delete: loc.t("btn_delete"),
+            info: loc.t("btn_info"),
+            sorts: [loc.t("sort_name"), loc.t("sort_last"), loc.t("sort_time")],
+        }
+    }
+
+    /// La ventana principal con el estilo (Velin New o Legacy), el tema y el idioma de los ajustes.
+    fn build_main_screen(loc: &Localization, theme: &UiTheme, settings: &AppSettings) -> MainScreen {
+        MainScreen::new(
+            &App::make_texts(loc),
+            theme.clone(),
+            &loc.t("main_title"),
+            Some(RgbaImage::velin_icon()),
+            Vec::new(),
+            instance_view::sort_index(&settings.instance_sort),
+            vec![loc.t("group_all")],
+            0,
+            font_choices::is_new_style(Some(settings.ui_style.as_str())),
+        )
+    }
+
+    /// El tema con ese nombre (sin importar mayúsculas), o el de Velin si no existe.
+    fn theme_named(&self, name: &str) -> UiTheme {
+        let found = self.themes.iter().find(|t| t.name.eq_ignore_ascii_case(name.trim()));
+        match found {
+            Some(t) => ui_theme(t),
+            None => ui_theme(&themes::find_by_name(&self.paths, name)),
+        }
+    }
+
+    /// Arma de nuevo la ventana principal con los ajustes actuales (estilo, tema, idioma) sin perder la instancia elegida, el estado
+    /// ni el "lanzando...". Es lo que hace que un cambio en Ajustes se vea de una, sin reiniciar.
+    fn rebuild_screen(&mut self) {
+        let keep = self.selected_instance().map(|i| i.name.clone());
+        let status = self.screen.status().to_string();
+        let busy = self.screen.is_busy();
+        self.screen = App::build_main_screen(&self.loc, &self.ui_theme, &self.app_settings);
+        self.reload_instances(keep, None);
+        if busy {
+            self.screen.set_busy(true);
+            self.screen.set_progress(Some(0.0));
+        }
+        self.screen.set_status(status);
+        self.force_full = true;
     }
 
     fn scale(&self) -> f32 {
@@ -593,15 +642,33 @@ impl App {
     /// Reacciona a lo que pasó en el formulario de Ajustes.
     fn handle_form_events(&mut self, events: Vec<FormEvent>) {
         for event in events {
+            // Elegir otro tema en Ajustes lo muestra en el acto (si no se guarda, al cerrar vuelve el de antes).
+            if let FormEvent::Changed(id) = &event {
+                if id == ID_THEME {
+                    let name = self.settings_screen.as_ref().and_then(|s| s.selected_theme_name());
+                    if let Some(name) = name {
+                        let preview = self.theme_named(&name);
+                        if let Some(s) = self.settings_screen.as_mut() {
+                            s.set_theme(preview);
+                        }
+                    }
+                }
+            }
             if let FormEvent::Activated(id) = event {
                 if id == ID_SAVE {
                     let new_settings = match self.settings_screen.as_ref() {
                         Some(s) => s.collect(&self.app_settings),
                         None => return,
                     };
-                    let message = match settings::save(&self.paths, &new_settings) {
+                    let saved = settings::save(&self.paths, &new_settings);
+                    let message = match saved {
                         Ok(()) => {
+                            // Se aplica en el acto: idioma, tema y estilo de la ventana (nueva o legacy).
                             self.app_settings = new_settings;
+                            self.loc = Localization::load(Some(&self.app_settings.language), &self.paths.built_in_lang_dir(), &self.paths.user_lang_dir());
+                            self.ui_theme = self.theme_named(&self.app_settings.theme_name.clone());
+                            self.settings_screen = None;
+                            self.rebuild_screen();
                             self.loc.t("settings_saved")
                         }
                         Err(e) => format!("No se pudo guardar: {e}"),

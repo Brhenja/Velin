@@ -38,9 +38,15 @@ pub enum Action {
     /// El engranaje: opciones de la instancia.
     Gear,
     Cancel,
+    /// Solo en el estilo Legacy: "Importar".
+    Import,
+    /// Solo en el estilo Legacy: "Revisar actualizaciones".
+    CheckUpdates,
+    /// Solo en el estilo Legacy: "Información".
+    Info,
 }
 
-const ACTIONS: [(Action, &str); 12] = [
+const ACTIONS: [(Action, &str); 15] = [
     (Action::Play, "play"),
     (Action::Mods, "mods"),
     (Action::Modpacks, "modpacks"),
@@ -53,6 +59,9 @@ const ACTIONS: [(Action, &str); 12] = [
     (Action::Remove, "remove"),
     (Action::Gear, "gear"),
     (Action::Cancel, "cancel"),
+    (Action::Import, "import"),
+    (Action::CheckUpdates, "check_updates"),
+    (Action::Info, "info"),
 ];
 
 fn id_of(action: Action) -> &'static str {
@@ -92,6 +101,12 @@ pub struct Texts {
     pub settings: String,
     pub accounts: String,
     pub cancel: String,
+    /// Los botones de texto del estilo Legacy.
+    pub new_instance: String,
+    pub import: String,
+    pub check_updates: String,
+    pub delete: String,
+    pub info: String,
     /// Los tres órdenes de la lista.
     pub sorts: [String; 3],
 }
@@ -108,6 +123,11 @@ impl Default for Texts {
             settings: "Ajustes".into(),
             accounts: "Cuentas".into(),
             cancel: "Cancelar".into(),
+            new_instance: "Nueva instancia".into(),
+            import: "Importar".into(),
+            check_updates: "Revisar actualizaciones".into(),
+            delete: "Eliminar".into(),
+            info: "Información".into(),
             sorts: ["Orden: nombre".into(), "Orden: última vez jugada".into(), "Orden: tiempo jugado".into()],
         }
     }
@@ -131,19 +151,26 @@ fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
 
 impl MainScreen {
     /// `cards`: una entrada por instancia (`nombre\ndetalle`). `groups`: la lista del desplegable de grupos (el primero es "todos").
-    pub fn new(texts: &Texts, theme: UiTheme, title: &str, icon: Option<RgbaImage>, cards: Vec<String>, sort_index: usize, groups: Vec<String>, group_index: usize) -> MainScreen {
+    /// `new_style`: true = el estilo "Velin New" (íconos); false = "Velin Legacy" (botones de texto), como la opción de Ajustes.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        texts: &Texts,
+        theme: UiTheme,
+        title: &str,
+        icon: Option<RgbaImage>,
+        cards: Vec<String>,
+        sort_index: usize,
+        groups: Vec<String>,
+        group_index: usize,
+        new_style: bool,
+    ) -> MainScreen {
         let mut form = Form::new(theme);
 
-        // Arriba de la lista: + − engranaje, y el orden y el grupo (146 de ancho cada uno).
-        let small = |x: f32, icon: IconKind| Control::Button(Button::new(rect(x, 12.0, 44.0, 30.0), "", ButtonStyle::Normal).with_icon(icon).with_font_size(13.0));
-        form.add(id_of(Action::Add), small(12.0, IconKind::Plus));
-        form.add(id_of(Action::Remove), small(62.0, IconKind::Minus));
-        form.add(id_of(Action::Gear), small(112.0, IconKind::Gear));
-        form.add(ID_SORT, Control::Drop(Dropdown::new(rect(12.0, 48.0, 146.0, 24.0), texts.sorts.to_vec(), sort_index.min(2))));
-        let group_index = group_index.min(groups.len().saturating_sub(1));
-        form.add(ID_GROUP, Control::Drop(Dropdown::new(rect(166.0, 48.0, 146.0, 24.0), groups, group_index)));
+        // Estilo nuevo: los botones +, − y engranaje van arriba de la lista, y el orden y el grupo bajan una fila.
+        let combo_y = if new_style { 48.0 } else { 12.0 };
+        let list_y = if new_style { 78.0 } else { 42.0 };
+        let list_height = if new_style { 304.0 } else { 340.0 };
 
-        // A la derecha: los botones de acción.
         let big = |label: &str, x: f32, y: f32, w: f32, h: f32, icon: Option<IconKind>, size: f32| {
             let mut b = Button::new(rect(x, y, w, h), label, ButtonStyle::Normal).with_font_size(size);
             if let Some(icon) = icon {
@@ -151,21 +178,49 @@ impl MainScreen {
             }
             Control::Button(b)
         };
-        form.add(id_of(Action::Play), big(&texts.play, 330.0, 12.0, 300.0, 48.0, Some(IconKind::Play), 16.0));
-        form.add(id_of(Action::Mods), big(&texts.mods, 330.0, 68.0, 147.0, 34.0, None, 13.0));
-        form.add(id_of(Action::Modpacks), big(&texts.modpacks, 483.0, 68.0, 147.0, 34.0, None, 13.0));
-        form.add(id_of(Action::Content), big(&texts.content, 330.0, 108.0, 300.0, 34.0, Some(IconKind::Puzzle), 13.0));
-        form.add(id_of(Action::OpenFolder), big(&texts.open_folder, 330.0, 148.0, 300.0, 32.0, Some(IconKind::Folder), 13.0));
-        form.add(id_of(Action::Vault), big(&texts.vault, 330.0, 188.0, 80.0, 32.0, Some(IconKind::Chest), 13.0));
-        form.add(id_of(Action::Settings), big(&texts.settings, 416.0, 188.0, 112.0, 32.0, Some(IconKind::Gear), 13.0));
-        form.add(id_of(Action::Accounts), big(&texts.accounts, 534.0, 188.0, 96.0, 32.0, Some(IconKind::Head), 13.0));
+
+        if new_style {
+            // Sobre la lista: tres botones de solo ícono.
+            let small = |x: f32, icon: IconKind| Control::Button(Button::new(rect(x, 12.0, 44.0, 30.0), "", ButtonStyle::Normal).with_icon(icon).with_font_size(13.0));
+            form.add(id_of(Action::Add), small(12.0, IconKind::Plus));
+            form.add(id_of(Action::Remove), small(62.0, IconKind::Minus));
+            form.add(id_of(Action::Gear), small(112.0, IconKind::Gear));
+        }
+        form.add(ID_SORT, Control::Drop(Dropdown::new(rect(12.0, combo_y, 146.0, 24.0), texts.sorts.to_vec(), sort_index.min(2))));
+        let group_index = group_index.min(groups.len().saturating_sub(1));
+        form.add(ID_GROUP, Control::Drop(Dropdown::new(rect(166.0, combo_y, 146.0, 24.0), groups, group_index)));
+
+        if new_style {
+            // A la derecha: los botones de acción, con ícono.
+            form.add(id_of(Action::Play), big(&texts.play, 330.0, 12.0, 300.0, 48.0, Some(IconKind::Play), 16.0));
+            form.add(id_of(Action::Mods), big(&texts.mods, 330.0, 68.0, 147.0, 34.0, None, 13.0));
+            form.add(id_of(Action::Modpacks), big(&texts.modpacks, 483.0, 68.0, 147.0, 34.0, None, 13.0));
+            form.add(id_of(Action::Content), big(&texts.content, 330.0, 108.0, 300.0, 34.0, Some(IconKind::Puzzle), 13.0));
+            form.add(id_of(Action::OpenFolder), big(&texts.open_folder, 330.0, 148.0, 300.0, 32.0, Some(IconKind::Folder), 13.0));
+            form.add(id_of(Action::Vault), big(&texts.vault, 330.0, 188.0, 80.0, 32.0, Some(IconKind::Chest), 13.0));
+            form.add(id_of(Action::Settings), big(&texts.settings, 416.0, 188.0, 112.0, 32.0, Some(IconKind::Gear), 13.0));
+            form.add(id_of(Action::Accounts), big(&texts.accounts, 534.0, 188.0, 96.0, 32.0, Some(IconKind::Head), 13.0));
+        } else {
+            // Estilo clásico: la disposición de siempre, todo botones de texto (sin íconos).
+            form.add(id_of(Action::Add), big(&texts.new_instance, 330.0, 12.0, 200.0, 32.0, None, 13.0));
+            form.add(id_of(Action::Import), big(&texts.import, 536.0, 12.0, 94.0, 32.0, None, 13.0));
+            form.add(id_of(Action::Play), big(&texts.play, 330.0, 52.0, 300.0, 32.0, None, 13.0));
+            form.add(id_of(Action::Content), big(&texts.content, 330.0, 92.0, 300.0, 32.0, None, 13.0));
+            form.add(id_of(Action::CheckUpdates), big(&texts.check_updates, 330.0, 132.0, 300.0, 32.0, None, 13.0));
+            form.add(id_of(Action::Remove), big(&texts.delete, 330.0, 172.0, 300.0, 32.0, None, 13.0));
+            form.add(id_of(Action::OpenFolder), big(&texts.open_folder, 330.0, 212.0, 300.0, 32.0, None, 13.0));
+            form.add(id_of(Action::Info), big(&texts.info, 330.0, 252.0, 96.0, 32.0, None, 13.0));
+            form.add(id_of(Action::Vault), big(&texts.vault, 432.0, 252.0, 96.0, 32.0, None, 13.0));
+            form.add(id_of(Action::Settings), big(&texts.settings, 534.0, 252.0, 96.0, 32.0, None, 13.0));
+            form.add(id_of(Action::Accounts), big(&texts.accounts, 330.0, 292.0, 300.0, 32.0, None, 13.0));
+        }
 
         // Abajo a la derecha: Cancelar (solo se ve mientras se lanza el juego).
         let mut cancel = Button::new(rect(520.0, 488.0, 110.0, 30.0), &texts.cancel, ButtonStyle::Normal).with_font_size(13.0);
         cancel.visible = false;
         form.add(id_of(Action::Cancel), Control::Button(cancel));
 
-        let mut list = ListView::new(rect(12.0, 78.0, 300.0, 304.0), cards);
+        let mut list = ListView::new(rect(12.0, list_y, 300.0, list_height), cards);
         list.row_height = 38.0;
         list.panel_style = true;
 
@@ -239,11 +294,15 @@ impl MainScreen {
 
     /// Cambia la lista del desplegable de grupos.
     pub fn set_groups(&mut self, groups: Vec<String>, selected: usize) {
+        let mut zone = None;
         if let Some(d) = self.form.dropdown_mut(ID_GROUP) {
-            let rect = d.rect;
-            *d = Dropdown::new(rect, groups.clone(), selected.min(groups.len().saturating_sub(1)));
+            let r = d.rect;
+            *d = Dropdown::new(r, groups.clone(), selected.min(groups.len().saturating_sub(1)));
+            zone = Some(r.inset(-4.0));
         }
-        self.form.mark(rect(160.0, 44.0, 160.0, 32.0));
+        if let Some(z) = zone {
+            self.form.mark(z);
+        }
     }
 
     /// `None` oculta la barra; `Some(0.0..=1.0)` la muestra con ese avance.
@@ -291,7 +350,10 @@ impl MainScreen {
         set(&mut self.form, Action::Mods, !busy && has);
         set(&mut self.form, Action::Modpacks, !busy && has);
         set(&mut self.form, Action::Content, !busy && has);
+        set(&mut self.form, Action::Info, !busy && has);
         set(&mut self.form, Action::Add, !busy);
+        set(&mut self.form, Action::Import, !busy);
+        set(&mut self.form, Action::CheckUpdates, !busy);
         set(&mut self.form, Action::Accounts, !busy);
         for id in [ID_SORT, ID_GROUP] {
             if let Some(d) = self.form.dropdown_mut(id) {
@@ -509,7 +571,11 @@ mod tests {
     }
 
     fn screen(n: usize) -> MainScreen {
-        MainScreen::new(&Texts::default(), UiTheme::default(), "Velin", Some(RgbaImage::velin_icon()), cards(n), 0, vec!["Todos los grupos".to_string(), "Survival".to_string()], 0)
+        MainScreen::new(&Texts::default(), UiTheme::default(), "Velin", Some(RgbaImage::velin_icon()), cards(n), 0, vec!["Todos los grupos".to_string(), "Survival".to_string()], 0, true)
+    }
+
+    fn legacy_screen(n: usize) -> MainScreen {
+        MainScreen::new(&Texts::default(), UiTheme::default(), "Velin", Some(RgbaImage::velin_icon()), cards(n), 0, vec!["Todos los grupos".to_string()], 0, false)
     }
 
     /// Clic completo (apretar y soltar) en un punto.
@@ -622,6 +688,47 @@ mod tests {
         events.extend(click(&mut s, &mut env, popup.x + 20.0, popup.y + row * 1.5, 100));
         assert!(events.contains(&MainEvent::SortChanged(1)), "{events:?}");
         assert!(!s.has_open_list());
+    }
+
+    #[test]
+    fn el_estilo_legacy_tiene_otra_disposicion_y_botones_de_texto() {
+        let mut env = env();
+        let mut s = legacy_screen(5);
+        // Jugar baja a su lugar de siempre (330, 52) y los combos suben a la primera fila.
+        assert_eq!(click(&mut s, &mut env, 400.0, 52.0 + TOP + 16.0, 0), vec![MainEvent::Action(Action::Play)]);
+        // Donde el estilo nuevo tiene Jugar (330, 12), el legacy tiene "Nueva instancia".
+        assert_eq!(click(&mut s, &mut env, 400.0, 12.0 + TOP + 16.0, 10), vec![MainEvent::Action(Action::Add)]);
+        assert_eq!(click(&mut s, &mut env, 560.0, 12.0 + TOP + 16.0, 20), vec![MainEvent::Action(Action::Import)]);
+        assert_eq!(click(&mut s, &mut env, 400.0, 132.0 + TOP + 16.0, 30), vec![MainEvent::Action(Action::CheckUpdates)]);
+        assert_eq!(click(&mut s, &mut env, 400.0, 172.0 + TOP + 16.0, 40), vec![MainEvent::Action(Action::Remove)]);
+        assert_eq!(click(&mut s, &mut env, 380.0, 252.0 + TOP + 16.0, 50), vec![MainEvent::Action(Action::Info)]);
+        assert_eq!(click(&mut s, &mut env, 580.0, 252.0 + TOP + 16.0, 60), vec![MainEvent::Action(Action::Settings)]);
+        // La lista empieza más arriba (y = 42) y es más alta (5 filas entran sin scroll).
+        assert_eq!(click(&mut s, &mut env, 100.0, 42.0 + TOP + 38.0 + 10.0, 5000), vec![MainEvent::SelectionChanged(Some(1))]);
+        assert_eq!(click(&mut s, &mut env, 100.0, 42.0 + TOP + 38.0 * 4.0 + 10.0, 9000), vec![MainEvent::SelectionChanged(Some(4))]);
+    }
+
+    #[test]
+    fn el_estilo_legacy_se_dibuja_distinto_del_nuevo() {
+        let mut env = env();
+        let (nuevo, legacy) = (screen(5), legacy_screen(5));
+        let (mut a, mut b) = (Vec::new(), Vec::new());
+        render(&nuevo, &mut env, 1.0, None, &mut a);
+        render(&legacy, &mut env, 1.0, None, &mut b);
+        assert!(a != b);
+        // Ahí, a la altura de la primera fila de botones, el estilo nuevo tiene el botón + y el legacy el desplegable de orden.
+        let w = WINDOW_WIDTH as usize;
+        assert_ne!(a[(12 + TOP as usize + 20) * w + 20], b[(12 + TOP as usize + 20) * w + 20]);
+    }
+
+    #[test]
+    fn sin_instancias_el_legacy_tambien_apaga_lo_que_necesita_una_instancia() {
+        let mut env = env();
+        let mut s = legacy_screen(0);
+        assert!(click(&mut s, &mut env, 400.0, 52.0 + TOP + 16.0, 0).is_empty(), "Jugar");
+        assert!(click(&mut s, &mut env, 400.0, 172.0 + TOP + 16.0, 10).is_empty(), "Eliminar");
+        assert!(click(&mut s, &mut env, 380.0, 252.0 + TOP + 16.0, 20).is_empty(), "Información");
+        assert_eq!(click(&mut s, &mut env, 400.0, 12.0 + TOP + 16.0, 30), vec![MainEvent::Action(Action::Add)], "Nueva instancia sí");
     }
 
     #[test]

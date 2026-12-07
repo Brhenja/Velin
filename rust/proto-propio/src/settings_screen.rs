@@ -91,6 +91,17 @@ impl SettingsScreen {
         SettingsScreen { form, title, languages, theme_names }
     }
 
+    /// El nombre del tema que está elegido ahora en el desplegable (aunque todavía no se haya guardado).
+    pub fn selected_theme_name(&self) -> Option<String> {
+        self.form.selected(ID_THEME).and_then(|i| self.theme_names.get(i)).cloned()
+    }
+
+    /// Cambia los colores de la pantalla en el acto (vista previa del tema elegido).
+    pub fn set_theme(&mut self, theme: UiTheme) {
+        self.form.theme = theme;
+        self.form.mark_all(Rect::new(0.0, 0.0, WINDOW_WIDTH, crate::screen::WINDOW_HEIGHT));
+    }
+
     /// Dibuja la pantalla: fondo, barra de título y controles. `region` = solo esa zona (o toda la ventana si es `None`).
     pub fn draw(&self, canvas: &mut Canvas, text: &mut TextEngine, fonts: UiFonts, region: Option<Rect>) {
         let theme = self.form.theme.clone();
