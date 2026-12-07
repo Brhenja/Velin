@@ -2,21 +2,29 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::num::NonZeroU32;
-use std::sync::Arc;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use proto_propio::screen::{Action, MainScreen, Texts, WINDOW_HEIGHT, WINDOW_WIDTH};
+use proto_propio::screen::{Action, MainEvent, MainScreen, Texts, WINDOW_HEIGHT, WINDOW_WIDTH};
 use proto_propio::settings_screen::{SettingsScreen, ID_CANCEL, ID_SAVE};
-use velin_core::models::{AppSettings, Instance, ModLoader, ThemeDefinition};
+use velin_core::models::{AppSettings, Instance, ThemeDefinition};
+use velin_core::services::account_manager::AccountManager;
+use velin_core::services::cancel::CancelToken;
+use velin_core::services::game_launcher::Launcher;
+use velin_core::services::http::HttpClient;
 use velin_core::services::language::{self, LanguageInfo, Localization};
+use velin_core::services::microsoft_auth::MicrosoftAuth;
+use velin_core::services::minecraft_downloader::Reporter;
 use velin_core::services::paths::Paths;
-use velin_core::services::{instances, settings, themes};
-use velin_ui::{Canvas, Clipboard, Color, FormEvent, Key, Modifiers, TextCtx, TextEngine, UiFonts, UiTheme};
+use velin_core::services::{instance_view, instances, settings, themes, time_util};
+use velin_ui::{Canvas, Clipboard, Color, FormEvent, Key, Modifiers, RgbaImage, TextCtx, TextEngine, UiFonts, UiTheme};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::{ElementState, Ime, KeyEvent, MouseButton, MouseScrollDelta, StartCause, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
-use winit::window::{CursorIcon, Window, WindowButtons, WindowId};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
+use winit::window::{CursorIcon, Icon, Window, WindowId};
 
 /// Colores del tema (los mismos .json que usa la versión en C#) pasados al formato de la interfaz propia.
 fn ui_theme(theme: &ThemeDefinition) -> UiTheme {
@@ -24,6 +32,7 @@ fn ui_theme(theme: &ThemeDefinition) -> UiTheme {
     let c = |hex: &str, fallback: Color| Color::from_hex(hex).unwrap_or(fallback);
     UiTheme {
         bg: c(&theme.bg_dark, default.bg),
+        bg_light: c(&theme.bg_light, default.bg_light),
         panel: c(&theme.control_bg, default.panel),
         text: c(&theme.control_text, default.text),
         accent: c(&theme.accent, default.accent),
@@ -32,21 +41,10 @@ fn ui_theme(theme: &ThemeDefinition) -> UiTheme {
         input_text: c(&theme.input_text, default.input_text),
         button_top: c(&theme.button_gradient_top, default.button_top),
         button_bottom: c(&theme.button_gradient_bottom, default.button_bottom),
+        title_bar_bg: c(&theme.title_bar_bg, default.title_bar_bg),
+        title_bar_text: c(&theme.title_bar_text, default.title_bar_text),
+        progress: c(&theme.progress_bar_color, default.progress),
     }
-}
-
-/// Si no hay instancias reales en `data\instances` se muestran 20 de ejemplo, para poder medir una lista con contenido.
-fn sample_instances() -> Vec<Instance> {
-    (1..=20)
-        .map(|n| {
-            let mut i = Instance::default();
-            i.name = format!("Instancia de ejemplo {n}");
-            i.mc_version = if n % 2 == 0 { "1.21.1".into() } else { "1.20.1".into() };
-            i.loader = if n % 3 == 0 { ModLoader::NeoForge } else { ModLoader::Fabric };
-            i.total_play_seconds = n * 1500;
-            i
-        })
-        .collect()
 }
 
 /// Devuelve la memoria que el proceso no está usando en este momento a Windows (como hace el `MemoryTrimmer` de la versión en C#).
@@ -150,11 +148,46 @@ fn translate_key(event: &KeyEvent, mods: Modifiers) -> Option<Key> {
 const BLINK: Duration = Duration::from_millis(530);
 const IDLE_TRIM: Duration = Duration::from_secs(2);
 
+/// Lo que los hilos de fondo (el que prepara y lanza el juego) le cuentan a la ventana.
+enum UserEvent {
+    Message(String),
+    Percent(f32),
+    Warning(String),
+    /// El juego arrancó (número de proceso).
+    Started(u32),
+    /// Algo falló al preparar o arrancar (o se canceló).
+    Failed(String),
+    /// El juego se cerró.
+    Exited { code: i32, log: PathBuf },
+}
+
+/// Suma lo jugado a la instancia (se lee de nuevo del disco para no pisar cambios hechos mientras tanto).
+fn record_play_time(paths: &Paths, instance: &Instance, started_unix: i64, seconds: u64) {
+    if let Some(mut fresh) = Instance::load(&instance.instance_dir(paths)) {
+        fresh.last_played_utc = Some(time_util::unix_to_iso(started_unix));
+        fresh.total_play_seconds += seconds as i64;
+        let _ = fresh.save(paths);
+    }
+}
+
+/// Abre una carpeta en el explorador de archivos del sistema.
+fn open_folder(path: &std::path::Path) {
+    #[cfg(windows)]
+    let _ = std::process::Command::new("explorer").arg(path).spawn();
+    #[cfg(target_os = "linux")]
+    let _ = std::process::Command::new("xdg-open").arg(path).spawn();
+    #[cfg(target_os = "macos")]
+    let _ = std::process::Command::new("open").arg(path).spawn();
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    let _ = path;
+}
+
 struct App {
     window: Option<Arc<Window>>,
     // El contexto se guarda mientras viva la superficie (algunas plataformas lo necesitan).
     context: Option<softbuffer::Context<Arc<Window>>>,
     surface: Option<softbuffer::Surface<Arc<Window>, Arc<Window>>>,
+    proxy: EventLoopProxy<UserEvent>,
     paths: Paths,
     app_settings: AppSettings,
     loc: Localization,
@@ -168,31 +201,34 @@ struct App {
     clipboard: SystemClipboard,
     mods: Modifiers,
     start: Instant,
-    /// El título de la ventana: dice cómo salió la lectura de settings.json (útil para ver si el archivo se leyó bien).
-    title: String,
     /// Posición del mouse en unidades lógicas.
     mouse: (f32, f32),
     text_cursor: bool,
     /// true = el próximo dibujo tiene que ser completo (por ejemplo al cambiar de pantalla).
     force_full: bool,
+    /// Todas las instancias del disco y cuáles se muestran (posiciones dentro de `all_instances`), ya ordenadas y filtradas.
+    all_instances: Vec<Instance>,
+    view: Vec<usize>,
+    /// Se está preparando o arrancando el juego: con esto se puede cancelar.
+    cancel: Option<CancelToken>,
+    cancel_requested: bool,
+    /// Hay un Minecraft en marcha (lanzado por esta ventana).
+    playing: bool,
+    /// Se apretó la X de la barra de título de la ventana principal.
+    close_requested: bool,
 }
 
 impl App {
-    fn new() -> App {
+    fn new(proxy: EventLoopProxy<UserEvent>) -> App {
         // Los mismos archivos que usa la versión en C#: data\settings.json, data\instances, Assets\Lang y Assets\Themes.
         let paths = Paths::from_env();
-        let (app_settings, settings_source) = settings::load_report(&paths);
+        let _ = paths.ensure_all();
+        let app_settings = settings::load(&paths);
         let loc = Localization::load(Some(&app_settings.language), &paths.built_in_lang_dir(), &paths.user_lang_dir());
         let languages = language::available(&paths.built_in_lang_dir(), &paths.user_lang_dir());
         let theme_list = themes::load_all(&paths);
         let theme = themes::find_by_name(&paths, &app_settings.theme_name);
         let ui_theme = ui_theme(&theme);
-
-        let mut list = instances::load_all(&paths);
-        let real = !list.is_empty();
-        if !real {
-            list = sample_instances();
-        }
 
         let mut text = TextEngine::new();
         let fonts = load_fonts(&paths, &mut text);
@@ -206,34 +242,42 @@ impl App {
             vault: loc.t("btn_vault"),
             settings: loc.t("btn_settings"),
             accounts: loc.t("btn_accounts"),
+            cancel: loc.t("btn_cancel"),
+            sorts: [loc.t("sort_name"), loc.t("sort_last"), loc.t("sort_time")],
         };
-        let cards: Vec<String> = list.iter().map(|i| i.list_card()).collect();
-        let origin = if real { "leídas de data\\instances" } else { "de ejemplo" };
-        let status = format!("Prototipo propio · tema: {} · idioma: {} · {} instancias ({})", theme.name, loc.lang(), list.len(), origin);
-        let title = format!("Velin 2.0 · prototipo propio · {}", settings_source.describe());
+        let screen = MainScreen::new(&texts, ui_theme.clone(), &loc.t("main_title"), Some(RgbaImage::velin_icon()), Vec::new(), instance_view::sort_index(&app_settings.instance_sort), vec![loc.t("group_all")], 0);
 
-        App {
+        let mut app = App {
             window: None,
             context: None,
             surface: None,
+            proxy,
             paths,
             app_settings,
             loc,
             languages,
             themes: theme_list,
-            ui_theme: ui_theme.clone(),
-            screen: MainScreen::new(&texts, ui_theme, cards, status),
+            ui_theme,
+            screen,
             settings_screen: None,
             text,
             fonts,
             clipboard: SystemClipboard::default(),
             mods: Modifiers::NONE,
             start: Instant::now(),
-            title,
             mouse: (0.0, 0.0),
             text_cursor: false,
             force_full: true,
-        }
+            all_instances: Vec::new(),
+            view: Vec::new(),
+            cancel: None,
+            cancel_requested: false,
+            playing: false,
+            close_requested: false,
+        };
+        let group = app.app_settings.group_filter.clone();
+        app.reload_instances(None, Some(group));
+        app
     }
 
     fn scale(&self) -> f32 {
@@ -291,7 +335,7 @@ impl App {
             // Se dibuja directo en el búfer de la ventana: no hay ninguna copia extra de la imagen en memoria.
             let mut canvas = Canvas::new(&mut buffer, size.width as usize, size.height as usize, scale);
             match self.settings_screen.as_ref() {
-                Some(s) => s.form.draw(&mut canvas, &mut self.text, self.fonts, region),
+                Some(s) => s.draw(&mut canvas, &mut self.text, self.fonts, region),
                 None => self.screen.draw(&mut canvas, &mut self.text, self.fonts, region),
             }
         }
@@ -317,6 +361,215 @@ impl App {
         let scale = self.scale();
         (x as f32 / scale, y as f32 / scale)
     }
+
+    // ───────── Instancias ─────────
+
+    /// Vuelve a leer las instancias del disco y rearma la lista (orden y grupo de los ajustes). `keep` = nombre de la que debe quedar
+    /// elegida; `group` = el grupo a mostrar (vacío = todos).
+    fn reload_instances(&mut self, keep: Option<String>, group: Option<String>) {
+        self.all_instances = instances::load_all(&self.paths);
+        let group = group.unwrap_or_else(|| self.app_settings.group_filter.clone());
+        let groups = instance_view::group_names(&self.all_instances);
+        let group_index = groups.iter().position(|g| g.eq_ignore_ascii_case(group.trim())).map(|i| i + 1).unwrap_or(0);
+        let shown_group = if group_index > 0 { groups[group_index - 1].clone() } else { String::new() };
+        let sort = instance_view::sort_index(&self.app_settings.instance_sort);
+        self.view = instance_view::view(&self.all_instances, sort, &shown_group);
+
+        let mut names = vec![self.loc.t("group_all")];
+        names.extend(groups);
+        self.screen.set_groups(names, group_index);
+        let cards: Vec<String> = self.view.iter().map(|&i| self.all_instances[i].list_card()).collect();
+        let selected = keep.and_then(|name| self.view.iter().position(|&i| self.all_instances[i].name == name));
+        self.screen.set_cards(cards, selected);
+        self.update_account_label();
+        if self.all_instances.is_empty() && !self.screen.is_busy() {
+            self.screen.set_status("No hay instancias todavía. Creá una con: velin-cli crear <nombre> <version-mc>");
+        }
+    }
+
+    fn selected_instance(&self) -> Option<&Instance> {
+        let row = self.screen.selected()?;
+        self.view.get(row).and_then(|&i| self.all_instances.get(i))
+    }
+
+    /// "Cuenta: ..." debajo de la lista, según la instancia elegida.
+    fn update_account_label(&mut self) {
+        let label = match self.selected_instance() {
+            Some(instance) => {
+                let manager = AccountManager::new(self.paths.clone());
+                let who = match manager.resolve(instance, &self.app_settings) {
+                    Some(account) => account.display(),
+                    None => format!("{} (offline)", instance.username),
+                };
+                self.loc.tf("lbl_account_current", &[who.as_str()])
+            }
+            None => String::new(),
+        };
+        self.screen.set_account_label(label);
+    }
+
+    // ───────── Lanzar el juego ─────────
+
+    fn start_launch(&mut self) {
+        let Some(instance) = self.selected_instance().cloned() else {
+            return;
+        };
+        if self.screen.is_busy() {
+            return;
+        }
+        let cancel = CancelToken::new();
+        self.cancel = Some(cancel.clone());
+        self.cancel_requested = false;
+        self.screen.set_busy(true);
+        self.screen.set_progress(Some(0.0));
+        self.screen.set_status(self.loc.t("status_launching"));
+
+        let proxy = Mutex::new(self.proxy.clone());
+        let paths = self.paths.clone();
+        let settings = self.app_settings.clone();
+        std::thread::spawn(move || {
+            let send = |event: UserEvent| {
+                if let Ok(p) = proxy.lock() {
+                    let _ = p.send_event(event);
+                }
+            };
+            let manager = AccountManager::new(paths.clone());
+            let auth = MicrosoftAuth::new(HttpClient::from_settings(&settings), &MicrosoftAuth::resolve_client_id(&settings.microsoft_client_id));
+            let session = match manager.session_for_instance(&instance, &settings, &auth) {
+                Ok(s) => s,
+                Err(e) => {
+                    send(UserEvent::Failed(e));
+                    return;
+                }
+            };
+            let launcher = Launcher::new(paths.clone(), &settings);
+            let last_percent = AtomicI32::new(-1);
+            let message = |text: &str| send(UserEvent::Message(text.to_string()));
+            // Se avisa solo cuando el avance cambia en serio (cada 0,5 %): miles de archivos no tienen que generar miles de dibujos.
+            let percent = |value: f64| {
+                let step = (value.clamp(0.0, 1.0) * 200.0) as i32;
+                if last_percent.swap(step, Ordering::SeqCst) != step {
+                    send(UserEvent::Percent(value as f32));
+                }
+            };
+            let warning = |text: &str| send(UserEvent::Warning(text.to_string()));
+            let reporter = Reporter { message: &message, percent: &percent, warning: &warning };
+
+            let started = Instant::now();
+            let started_unix = time_util::now_unix();
+            match launcher.launch(&instance, &settings, &session, &reporter, &cancel) {
+                Ok(mut game) => {
+                    send(UserEvent::Started(game.id()));
+                    let code = game.wait().unwrap_or(-1);
+                    record_play_time(&paths, &instance, started_unix, started.elapsed().as_secs());
+                    send(UserEvent::Exited { code, log: game.log_path().to_path_buf() });
+                }
+                Err(e) => send(UserEvent::Failed(e)),
+            }
+        });
+    }
+
+    fn on_user_event(&mut self, event: UserEvent) {
+        match event {
+            UserEvent::Message(text) => self.screen.set_status(text),
+            UserEvent::Percent(value) => self.screen.set_progress(Some(value)),
+            UserEvent::Warning(text) => self.screen.set_status(format!("¡Atención! {text}")),
+            UserEvent::Started(_pid) => {
+                self.cancel = None;
+                self.playing = true;
+                self.screen.set_busy(false);
+                self.screen.set_progress(None);
+                self.screen.set_status(self.loc.t("status_launching"));
+                // Con "mantener abierto" apagado, el launcher se esconde mientras se juega y vuelve al cerrar el juego.
+                if !self.app_settings.keep_launcher_open {
+                    if let Some(w) = &self.window {
+                        w.set_minimized(true);
+                    }
+                }
+            }
+            UserEvent::Failed(error) => {
+                self.cancel = None;
+                self.screen.set_busy(false);
+                self.screen.set_progress(None);
+                let text = if self.cancel_requested { self.loc.t("status_cancelled") } else { format!("{} {error}", self.loc.t("error_launch")) };
+                self.screen.set_status(text);
+            }
+            UserEvent::Exited { code, log } => {
+                self.playing = false;
+                if let Some(w) = &self.window {
+                    w.set_minimized(false);
+                }
+                let keep = self.selected_instance().map(|i| i.name.clone());
+                self.reload_instances(keep, None);
+                let text = if code == 0 {
+                    String::new()
+                } else {
+                    let code_text = code.to_string();
+                    format!("{} {}", self.loc.tf("crash_message", &[code_text.as_str()]).trim_end_matches(':'), log.display())
+                };
+                self.screen.set_status(text);
+            }
+        }
+        self.redraw_if_damaged();
+    }
+
+    fn handle_main_events(&mut self, events: Vec<MainEvent>) {
+        for event in events {
+            match event {
+                MainEvent::DragWindow => {
+                    if let Some(w) = &self.window {
+                        let _ = w.drag_window();
+                    }
+                }
+                MainEvent::Minimize => {
+                    if let Some(w) = &self.window {
+                        w.set_minimized(true);
+                    }
+                }
+                MainEvent::Close => self.close_requested = true,
+                MainEvent::SelectionChanged(_) => self.update_account_label(),
+                MainEvent::PlayRequested | MainEvent::Action(Action::Play) => self.start_launch(),
+                MainEvent::SortChanged(index) => {
+                    self.app_settings.instance_sort = instance_view::sort_mode(index).to_string();
+                    let _ = settings::save(&self.paths, &self.app_settings);
+                    let keep = self.selected_instance().map(|i| i.name.clone());
+                    self.reload_instances(keep, None);
+                }
+                MainEvent::GroupChanged(index) => {
+                    let groups = instance_view::group_names(&self.all_instances);
+                    let name = if index > 0 { groups.get(index - 1).cloned().unwrap_or_default() } else { String::new() };
+                    self.app_settings.group_filter = name.clone();
+                    let _ = settings::save(&self.paths, &self.app_settings);
+                    let keep = self.selected_instance().map(|i| i.name.clone());
+                    self.reload_instances(keep, Some(name));
+                }
+                MainEvent::Action(Action::Settings) => self.open_settings(),
+                MainEvent::Action(Action::Cancel) => {
+                    if let Some(cancel) = &self.cancel {
+                        cancel.cancel();
+                        self.cancel_requested = true;
+                        self.screen.set_status(self.loc.t("status_cancelling"));
+                    }
+                }
+                MainEvent::Action(Action::OpenFolder) => {
+                    if let Some(instance) = self.selected_instance() {
+                        open_folder(&instance.instance_dir(&self.paths));
+                    }
+                }
+                MainEvent::Action(action) => {
+                    // Esto todavía no está en la 2.0: se dice claro en vez de no hacer nada.
+                    let hint = match action {
+                        Action::Add => "Crear instancias desde la ventana todavía no está. Por ahora: velin-cli crear <nombre> <version-mc> [loader]",
+                        Action::Accounts => "Las cuentas en pantalla todavía no están. Por ahora: velin-cli cuenta-microsoft o cuenta-offline <nombre>",
+                        _ => "Esa parte todavía no está en Velin 2.0.",
+                    };
+                    self.screen.set_status(hint);
+                }
+            }
+        }
+    }
+
+    // ───────── Ajustes ─────────
 
     fn open_settings(&mut self) {
         let screen = SettingsScreen::new(&self.app_settings, &self.loc, self.languages.clone(), &self.themes, self.ui_theme.clone());
@@ -368,23 +621,32 @@ impl App {
 
     fn on_key(&mut self, key: Key) {
         let scale = self.scale();
-        if let Some(s) = self.settings_screen.as_mut() {
+        let mods = self.mods;
+        if self.settings_screen.is_some() {
             // Escape cierra la lista abierta y, si no hay ninguna, la ventana de Ajustes.
-            if key == Key::Escape && !s.form.has_open_list() {
+            let open_list = self.settings_screen.as_ref().map(|s| s.form.has_open_list()).unwrap_or(false);
+            if key == Key::Escape && !open_list {
                 self.close_settings();
                 return;
             }
             let events = {
+                let s = self.settings_screen.as_mut().expect("hay una pantalla de Ajustes");
                 let mut ctx = TextCtx { text: &mut self.text, fonts: self.fonts, scale, clipboard: &mut self.clipboard };
-                s.form.key(&mut ctx, &key, self.mods)
+                s.form.key(&mut ctx, &key, mods)
             };
             self.handle_form_events(events);
-            self.redraw_if_damaged();
+        } else {
+            let events = {
+                let mut ctx = TextCtx { text: &mut self.text, fonts: self.fonts, scale, clipboard: &mut self.clipboard };
+                self.screen.key(&mut ctx, &key, mods)
+            };
+            self.handle_main_events(events);
         }
+        self.redraw_if_damaged();
     }
 }
 
-impl ApplicationHandler for App {
+impl ApplicationHandler<UserEvent> for App {
     // Cuando pasa el tiempo programado: hace parpadear el cursor de una caja de texto o, si nadie toca nada, devuelve la memoria.
     fn new_events(&mut self, event_loop: &ActiveEventLoop, cause: StartCause) {
         if let StartCause::ResumeTimeReached { .. } = cause {
@@ -398,15 +660,25 @@ impl ApplicationHandler for App {
         }
     }
 
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
+        self.on_user_event(event);
+        if self.close_requested {
+            event_loop.exit();
+        }
+    }
+
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_some() {
             return;
         }
+        // Ventana sin bordes ni barra de Windows: la barra de título la dibuja Velin (igual que en la versión en C#).
+        let icon = Icon::from_rgba(RgbaImage::velin_icon().rgba, 64, 64).ok();
         let attributes = Window::default_attributes()
-            .with_title(self.title.clone())
+            .with_title("Velin")
             .with_inner_size(LogicalSize::new(WINDOW_WIDTH as f64, WINDOW_HEIGHT as f64))
             .with_resizable(false)
-            .with_enabled_buttons(WindowButtons::CLOSE | WindowButtons::MINIMIZE);
+            .with_decorations(false)
+            .with_window_icon(icon);
         let window = match event_loop.create_window(attributes) {
             Ok(w) => Arc::new(w),
             Err(e) => {
@@ -473,6 +745,10 @@ impl ApplicationHandler for App {
                 let (x, y) = self.mouse;
                 let scale = self.scale();
                 if let Some(s) = self.settings_screen.as_mut() {
+                    if s.title.mouse_move(x, y) {
+                        let rect = s.title.rect();
+                        s.form.mark(rect);
+                    }
                     {
                         let mut ctx = TextCtx { text: &mut self.text, fonts: self.fonts, scale, clipboard: &mut self.clipboard };
                         s.form.mouse_move(&mut ctx, x, y);
@@ -485,58 +761,94 @@ impl ApplicationHandler for App {
                             w.set_cursor(if want_text { CursorIcon::Text } else { CursorIcon::Default });
                         }
                     }
-                } else if self.screen.mouse_move(x, y) {
-                    self.request_redraw();
+                } else {
+                    let events = {
+                        let mut ctx = TextCtx { text: &mut self.text, fonts: self.fonts, scale, clipboard: &mut self.clipboard };
+                        self.screen.mouse_move(&mut ctx, x, y)
+                    };
+                    self.handle_main_events(events);
                 }
                 self.redraw_if_damaged();
             }
             WindowEvent::CursorLeft { .. } => {
-                if self.settings_screen.is_none() && self.screen.mouse_leave() {
-                    self.request_redraw();
+                let scale = self.scale();
+                if let Some(s) = self.settings_screen.as_mut() {
+                    if s.title.mouse_leave() {
+                        let rect = s.title.rect();
+                        s.form.mark(rect);
+                    }
+                } else {
+                    let mut ctx = TextCtx { text: &mut self.text, fonts: self.fonts, scale, clipboard: &mut self.clipboard };
+                    self.screen.mouse_leave(&mut ctx);
                 }
+                self.redraw_if_damaged();
             }
             WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {
                 let (x, y) = self.mouse;
                 let scale = self.scale();
                 let now = self.now_ms();
+                let mods = self.mods;
                 if self.settings_screen.is_some() {
+                    let mut drag = false;
+                    let mut minimize = false;
+                    let mut close = false;
                     let events = {
-                        let mods = self.mods;
                         let s = self.settings_screen.as_mut().expect("hay una pantalla de Ajustes");
                         match state {
                             ElementState::Pressed => {
-                                let mut ctx = TextCtx { text: &mut self.text, fonts: self.fonts, scale, clipboard: &mut self.clipboard };
-                                s.form.mouse_down(&mut ctx, x, y, mods, now)
+                                let hit = s.title.mouse_down(x, y);
+                                if hit != velin_ui::TitleHit::None {
+                                    drag = hit == velin_ui::TitleHit::Drag;
+                                    Vec::new()
+                                } else {
+                                    let mut ctx = TextCtx { text: &mut self.text, fonts: self.fonts, scale, clipboard: &mut self.clipboard };
+                                    s.form.mouse_down(&mut ctx, x, y, mods, now)
+                                }
                             }
-                            ElementState::Released => s.form.mouse_up(x, y),
+                            ElementState::Released => match s.title.mouse_up(x, y) {
+                                Some(velin_ui::TitleHit::Minimize) => {
+                                    minimize = true;
+                                    Vec::new()
+                                }
+                                Some(velin_ui::TitleHit::Close) => {
+                                    close = true;
+                                    Vec::new()
+                                }
+                                _ => s.form.mouse_up(x, y),
+                            },
                         }
                     };
+                    if drag {
+                        if let Some(w) = &self.window {
+                            let _ = w.drag_window();
+                        }
+                    }
+                    if minimize {
+                        if let Some(w) = &self.window {
+                            w.set_minimized(true);
+                        }
+                    }
+                    if close {
+                        // La "x" de la ventana de Ajustes la cierra sin guardar (como Cancelar).
+                        self.close_settings();
+                        return;
+                    }
                     self.handle_form_events(events);
                     self.redraw_if_damaged();
                 } else {
-                    match state {
+                    let events = match state {
                         ElementState::Pressed => {
-                            if self.screen.mouse_down(x, y) {
-                                self.request_redraw();
-                            }
+                            let mut ctx = TextCtx { text: &mut self.text, fonts: self.fonts, scale, clipboard: &mut self.clipboard };
+                            self.screen.mouse_down(&mut ctx, x, y, mods, now)
                         }
-                        ElementState::Released => {
-                            let (redraw, action) = self.screen.mouse_up(x, y);
-                            match action {
-                                Some(Action::Settings) => self.open_settings(),
-                                Some(action) => {
-                                    // Es un prototipo: los demás botones solo dicen en la barra de abajo cuál se apretó.
-                                    let label = self.screen.label_of(action).to_string();
-                                    let extra = if action == Action::Play { " (no lanza nada)" } else { "" };
-                                    self.screen.set_status(format!("Botón: {label}{extra}"));
-                                }
-                                None => {}
-                            }
-                            if redraw || self.screen.has_damage() {
-                                self.request_redraw();
-                            }
-                        }
+                        ElementState::Released => self.screen.mouse_up(x, y),
+                    };
+                    self.handle_main_events(events);
+                    if self.close_requested {
+                        event_loop.exit();
+                        return;
                     }
+                    self.redraw_if_damaged();
                 }
             }
             WindowEvent::MouseWheel { delta, .. } => {
@@ -563,9 +875,9 @@ impl ApplicationHandler for App {
 }
 
 fn main() {
-    let event_loop = EventLoop::new().expect("no se pudo iniciar el bucle de eventos");
+    let event_loop = EventLoop::<UserEvent>::with_user_event().build().expect("no se pudo iniciar el bucle de eventos");
     // Wait: no hace nada (ni gasta CPU) mientras no pase algo; solo se dibuja cuando hay un cambio.
     event_loop.set_control_flow(ControlFlow::Wait);
-    let mut app = App::new();
+    let mut app = App::new(event_loop.create_proxy());
     event_loop.run_app(&mut app).expect("error en el bucle de eventos");
 }

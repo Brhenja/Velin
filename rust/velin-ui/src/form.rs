@@ -37,7 +37,7 @@ impl Control {
             Control::Text(c) => c.enabled,
             Control::Check(c) => c.enabled,
             Control::Drop(c) => c.enabled,
-            Control::Button(c) => c.enabled,
+            Control::Button(c) => c.enabled && c.visible,
         }
     }
 }
@@ -88,6 +88,24 @@ impl Form {
         self.controls.iter().position(|(i, _)| i == id)
     }
 
+    /// El botón con ese id, para cambiarle el texto, activarlo, ocultarlo... (quien lo cambia avisa con `mark`).
+    pub fn button_mut(&mut self, id: &str) -> Option<&mut Button> {
+        let index = self.index_of(id)?;
+        match &mut self.controls[index].1 {
+            Control::Button(b) => Some(b),
+            _ => None,
+        }
+    }
+
+    /// El desplegable con ese id.
+    pub fn dropdown_mut(&mut self, id: &str) -> Option<&mut Dropdown> {
+        let index = self.index_of(id)?;
+        match &mut self.controls[index].1 {
+            Control::Drop(d) => Some(d),
+            _ => None,
+        }
+    }
+
     pub fn text_of(&self, id: &str) -> Option<String> {
         match self.controls.get(self.index_of(id)?) {
             Some((_, Control::Text(t))) => Some(t.text()),
@@ -130,7 +148,8 @@ impl Form {
 
     // --- Zona que cambió (para redibujar solo eso) ---
 
-    fn mark(&mut self, rect: Rect) {
+    /// Anota que esta zona cambió (para que el próximo dibujo la redibuje).
+    pub fn mark(&mut self, rect: Rect) {
         self.damage = Some(match self.damage {
             Some(d) => d.union(&rect),
             None => rect,
@@ -435,13 +454,21 @@ impl Form {
 
     /// Dibuja el formulario. Con `region` se redibuja solo esa zona (si el búfer ya tenía el dibujo anterior); con `None`, todo.
     pub fn draw(&self, canvas: &mut Canvas, text: &mut TextEngine, fonts: UiFonts, region: Option<Rect>) {
-        match region {
-            Some(r) => {
-                canvas.push_clip(r);
-                canvas.fill_clip(self.theme.bg);
-            }
-            None => canvas.clear(self.theme.bg),
+        self.draw_with(canvas, text, fonts, region, |_, _| {});
+    }
+
+    /// Como `draw`, pero `between` dibuja cosas propias de la pantalla (una lista, una barra de progreso...) después del fondo y antes
+    /// de los controles: así las listas desplegables abiertas quedan por encima de todo.
+    pub fn draw_with<F>(&self, canvas: &mut Canvas, text: &mut TextEngine, fonts: UiFonts, region: Option<Rect>, between: F)
+    where
+        F: FnOnce(&mut Canvas, &mut TextEngine),
+    {
+        if let Some(r) = region {
+            canvas.push_clip(r);
         }
+        // El fondo: degradé diagonal del tema (igual que la versión en C#).
+        canvas.fill_window_gradient(self.theme.bg, self.theme.bg_light);
+        between(canvas, text);
 
         let scale = canvas.scale();
         for label in &self.labels {
@@ -456,11 +483,11 @@ impl Form {
                 Control::Text(t) => t.draw(canvas, text, fonts, &self.theme, focused, self.caret_on),
                 Control::Check(c) => c.draw(canvas, text, fonts, &self.theme, focused),
                 Control::Drop(d) => d.draw(canvas, text, fonts, &self.theme, focused),
+                Control::Button(b) if !b.visible => {}
                 Control::Button(b) => {
-                    let style_size = 14.0;
-                    b.draw(canvas, text, fonts, &self.theme, style_size);
+                    b.draw(canvas, text, fonts, &self.theme, b.font_size);
                     if focused {
-                        canvas.stroke_rounded_rect(b.rect.inset(-2.0), 6.0, 1.5, self.theme.text.mix(self.theme.bg, 0.2));
+                        canvas.stroke_rounded_rect(b.rect.inset(-2.0), 0.0, 1.0, self.theme.text.mix(self.theme.bg, 0.2));
                     }
                 }
             }

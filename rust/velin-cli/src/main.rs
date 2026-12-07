@@ -34,7 +34,7 @@ Instancias
   jugar <instancia> [--cuenta <id|nombre>] [--prioridad normal|superior|alta]
                                           Descarga lo que falte y arranca Minecraft. La prioridad (solo Windows) es
                                           la que le da el sistema al juego frente a otros programas; por defecto
-                                          normal. Se puede dejar fija con "GamePriority" en settings.json.
+                                          normal. Se puede dejar fija con GamePriority en settings.json.
   log <instancia> [lineas]                Últimas líneas del log del último lanzamiento (40 por defecto)
 
 Cuentas

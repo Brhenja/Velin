@@ -320,6 +320,151 @@ fn sdf_coverage(g: &Geometry, fx: f32, fy: f32) -> f32 {
     (0.5 - sdf_distance(g, fx, fy)).clamp(0.0, 1.0)
 }
 
+
+// ───────────── Primitivas para los íconos, el fondo y la barra de título ─────────────
+
+/// ¿El punto (x, y) está dentro del polígono? (regla par-impar)
+fn point_in_polygon(points: &[(f32, f32)], x: f32, y: f32) -> bool {
+    let mut inside = false;
+    let mut j = points.len() - 1;
+    for i in 0..points.len() {
+        let (xi, yi) = points[i];
+        let (xj, yj) = points[j];
+        if (yi > y) != (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi {
+            inside = !inside;
+        }
+        j = i;
+    }
+    inside
+}
+
+impl<'a> Canvas<'a> {
+    /// Rellena la zona de recorte actual (o todo, si no hay recorte) con un degradé diagonal a 45° (de arriba a la izquierda hacia abajo
+    /// a la derecha) calculado sobre la ventana ENTERA: el mismo fondo que pinta la versión en C#. Como depende solo de la posición,
+    /// redibujar una parte da exactamente lo mismo que redibujar todo.
+    pub fn fill_window_gradient(&mut self, from: Color, to: Color) {
+        let (cx0, cy0, cx1, cy1) = self.clip;
+        let total = (self.width as f32 + self.height as f32).max(1.0);
+        for py in cy0.max(0)..cy1.min(self.height as i32) {
+            let base = py as usize * self.width;
+            for px in cx0.max(0)..cx1.min(self.width as i32) {
+                let t = ((px as f32 + 0.5) + (py as f32 + 0.5)) / total;
+                self.pixels[base + px as usize] = from.mix(to, t).to_u32();
+            }
+        }
+    }
+
+    /// Polígono relleno con bordes suaves (sirve para formas chicas como los íconos). Coordenadas en unidades lógicas.
+    pub fn fill_polygon(&mut self, points: &[(f32, f32)], color: Color) {
+        if points.len() < 3 {
+            return;
+        }
+        let s = self.scale;
+        let pts: Vec<(f32, f32)> = points.iter().map(|&(x, y)| (x * s, y * s)).collect();
+        let (mut min_x, mut max_x, mut min_y, mut max_y) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
+        for &(x, y) in &pts {
+            min_x = min_x.min(x);
+            max_x = max_x.max(x);
+            min_y = min_y.min(y);
+            max_y = max_y.max(y);
+        }
+        let (cx0, cy0, cx1, cy1) = self.clip;
+        let px0 = (min_x.floor() as i32).max(cx0);
+        let px1 = (max_x.ceil() as i32).min(cx1);
+        let py0 = (min_y.floor() as i32).max(cy0);
+        let py1 = (max_y.ceil() as i32).min(cy1);
+        const N: i32 = 4; // 4 x 4 muestras por píxel
+        for py in py0..py1 {
+            for px in px0..px1 {
+                let mut inside = 0;
+                for sy in 0..N {
+                    for sx in 0..N {
+                        let fx = px as f32 + (sx as f32 + 0.5) / N as f32;
+                        let fy = py as f32 + (sy as f32 + 0.5) / N as f32;
+                        if point_in_polygon(&pts, fx, fy) {
+                            inside += 1;
+                        }
+                    }
+                }
+                if inside > 0 {
+                    self.blend_pixel(px, py, color, inside as f32 / (N * N) as f32);
+                }
+            }
+        }
+    }
+
+    /// Círculo relleno. Coordenadas y radio en unidades lógicas.
+    pub fn fill_circle(&mut self, cx: f32, cy: f32, radius: f32, color: Color) {
+        self.paint_circle(cx, cy, radius, None, color);
+    }
+
+    /// Aro (el borde de un círculo) de grosor `width`, centrado sobre la circunferencia.
+    pub fn stroke_circle(&mut self, cx: f32, cy: f32, radius: f32, width: f32, color: Color) {
+        self.paint_circle(cx, cy, radius, Some(width), color);
+    }
+
+    fn paint_circle(&mut self, cx: f32, cy: f32, radius: f32, stroke: Option<f32>, color: Color) {
+        let s = self.scale;
+        let (cx, cy, r) = (cx * s, cy * s, radius * s);
+        let half = stroke.map(|w| (w * s).max(1.0) / 2.0);
+        let reach = r + half.unwrap_or(0.0) + 1.0;
+        let (cx0, cy0, cx1, cy1) = self.clip;
+        let px0 = ((cx - reach).floor() as i32).max(cx0);
+        let px1 = ((cx + reach).ceil() as i32).min(cx1);
+        let py0 = ((cy - reach).floor() as i32).max(cy0);
+        let py1 = ((cy + reach).ceil() as i32).min(cy1);
+        for py in py0..py1 {
+            for px in px0..px1 {
+                let d = (px as f32 + 0.5 - cx).hypot(py as f32 + 0.5 - cy);
+                let coverage = match half {
+                    None => r - d + 0.5,
+                    Some(h) => h - (d - r).abs() + 0.5,
+                };
+                let coverage = coverage.clamp(0.0, 1.0);
+                if coverage > 0.0 {
+                    self.blend_pixel(px, py, color, coverage);
+                }
+            }
+        }
+    }
+
+    /// Dibuja una imagen RGBA escalada para que ocupe `dest` (unidades lógicas), con suavizado.
+    pub fn draw_image(&mut self, image: &crate::image::RgbaImage, dest: Rect) {
+        let s = self.scale;
+        let (x0, y0, x1, y1) = (dest.x * s, dest.y * s, dest.right() * s, dest.bottom() * s);
+        if x1 <= x0 || y1 <= y0 || image.width == 0 || image.height == 0 {
+            return;
+        }
+        let (cx0, cy0, cx1, cy1) = self.clip;
+        let px0 = (x0.floor() as i32).max(cx0);
+        let px1 = (x1.ceil() as i32).min(cx1);
+        let py0 = (y0.floor() as i32).max(cy0);
+        let py1 = (y1.ceil() as i32).min(cy1);
+        for py in py0..py1 {
+            for px in px0..px1 {
+                // 2 x 2 muestras dentro del píxel (promedia al achicar).
+                let (mut r, mut g, mut b, mut a) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+                for (ox, oy) in [(0.25f32, 0.25f32), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75)] {
+                    let u = (px as f32 + ox - x0) / (x1 - x0) * image.width as f32 - 0.5;
+                    let v = (py as f32 + oy - y0) / (y1 - y0) * image.height as f32 - 0.5;
+                    let (sr, sg, sb, sa) = image.sample_premultiplied(u, v);
+                    r += sr;
+                    g += sg;
+                    b += sb;
+                    a += sa;
+                }
+                let a = a / 4.0; // 0 a 255
+                if a <= 0.0 {
+                    continue;
+                }
+                // Los canales vienen premultiplicados por el alfa: se vuelven a "desmultiplicar" para pintar.
+                let back = |c: f32| (c / 4.0 * 255.0 / a).round().clamp(0.0, 255.0) as u8;
+                self.blend_pixel(px, py, Color::rgb(back(r), back(g), back(b)), (a / 255.0).clamp(0.0, 1.0));
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -496,5 +641,95 @@ mod tests {
 
         let u = Rect::new(0.0, 0.0, 10.0, 10.0).union(&Rect::new(20.0, 5.0, 10.0, 10.0));
         assert_eq!(u, Rect::new(0.0, 0.0, 30.0, 15.0));
+    }
+
+    // ── Primitivas nuevas ──
+
+    #[test]
+    fn el_degrade_del_fondo_va_de_una_punta_a_la_otra_y_el_parcial_es_igual_al_completo() {
+        let (from, to) = (Color::rgb(0x3B, 0x27, 0x14), Color::rgb(0x6B, 0x44, 0x23));
+        for scale in [1.0f32, 1.5] {
+            let (w, h) = ((200.0 * scale) as usize, (100.0 * scale) as usize);
+            let mut full = vec![0u32; w * h];
+            {
+                let mut c = Canvas::new(&mut full, w, h, scale);
+                c.fill_window_gradient(from, to);
+            }
+            // Arriba a la izquierda es casi `from` y abajo a la derecha casi `to`; en el medio, una mezcla.
+            assert!(full[0] == from.to_u32() || full[0] == from.mix(to, 0.01).to_u32());
+            let last = full[w * h - 1];
+            assert!(last == to.to_u32() || last == to.mix(from, 0.01).to_u32());
+            let mid = full[(h / 2) * w + w / 2];
+            assert_ne!(mid, full[0]);
+            assert_ne!(mid, last);
+            // Siempre se aclara hacia la derecha y hacia abajo.
+            assert!(full[10 * w + 100] != full[10 * w + 10]);
+
+            // Redibujar solo un recorte da exactamente los mismos píxeles que el dibujo completo.
+            let mut partial = vec![0u32; w * h];
+            {
+                let mut c = Canvas::new(&mut partial, w, h, scale);
+                c.fill_window_gradient(from, to);
+            }
+            let mut again = partial.clone();
+            {
+                let mut c = Canvas::new(&mut again, w, h, scale);
+                c.push_clip(Rect::new(40.0, 20.0, 80.0, 40.0));
+                c.fill_window_gradient(from, to);
+                c.pop_clip();
+            }
+            assert!(again == full, "escala {scale}");
+        }
+    }
+
+    #[test]
+    fn un_poligono_pinta_adentro_y_no_afuera() {
+        let mut buffer = vec![0u32; 40 * 40];
+        {
+            let mut c = Canvas::new(&mut buffer, 40, 40, 1.0);
+            c.fill_polygon(&[(5.0, 5.0), (35.0, 5.0), (5.0, 35.0)], Color::rgb(255, 0, 0));
+        }
+        let at = |x: usize, y: usize| buffer[y * 40 + x];
+        assert_eq!(at(10, 10), 0x00FF0000); // adentro
+        assert_eq!(at(30, 30), 0); // del otro lado de la diagonal
+        assert_eq!(at(2, 2), 0); // afuera
+        let borde = at(19, 20); // cortado por la diagonal: cobertura parcial
+        assert!(borde != 0 && borde != 0x00FF0000, "{borde:#x}");
+        // Menos de tres puntos no es un polígono.
+        let mut vacio = vec![0u32; 16];
+        Canvas::new(&mut vacio, 4, 4, 1.0).fill_polygon(&[(0.0, 0.0), (3.0, 3.0)], Color::rgb(255, 0, 0));
+        assert!(vacio.iter().all(|&p| p == 0));
+    }
+
+    #[test]
+    fn el_circulo_relleno_y_el_aro() {
+        let mut buffer = vec![0u32; 40 * 40];
+        {
+            let mut c = Canvas::new(&mut buffer, 40, 40, 1.0);
+            c.fill_circle(10.0, 10.0, 6.0, Color::rgb(0, 255, 0));
+            c.stroke_circle(28.0, 28.0, 8.0, 2.0, Color::rgb(0, 0, 255));
+        }
+        let at = |x: usize, y: usize| buffer[y * 40 + x];
+        assert_eq!(at(10, 10), 0x0000FF00);
+        assert_eq!(at(1, 1), 0);
+        assert_eq!(at(28, 28), 0, "el aro tiene el centro vacío");
+        assert_ne!(at(28 + 8, 28), 0, "y el borde pintado");
+        assert_eq!(at(39, 28), 0);
+    }
+
+    #[test]
+    fn una_imagen_se_dibuja_en_su_lugar_y_respeta_la_transparencia() {
+        // 2 x 2: rojo opaco, transparente / transparente, azul opaco.
+        let img = crate::image::RgbaImage::from_rgba(2, 2, vec![255, 0, 0, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255]).unwrap();
+        let mut buffer = vec![0x00101010u32; 20 * 20];
+        {
+            let mut c = Canvas::new(&mut buffer, 20, 20, 1.0);
+            c.draw_image(&img, Rect::new(5.0, 5.0, 10.0, 10.0));
+        }
+        let at = |x: usize, y: usize| buffer[y * 20 + x];
+        assert_eq!(at(6, 6), 0x00FF0000);
+        assert_eq!(at(13, 13), 0x000000FF);
+        assert_eq!(at(13, 6), 0x00101010, "lo transparente deja ver el fondo");
+        assert_eq!(at(2, 2), 0x00101010, "afuera no se toca");
     }
 }

@@ -1,5 +1,6 @@
 use crate::canvas::{Canvas, Rect};
 use crate::color::Color;
+use crate::icons::{draw_icon, IconKind};
 use crate::text::{FontId, TextEngine};
 
 /// Las dos fuentes de la interfaz: la principal (la medieval, o la que se elija) y una "normal" para textos chicos.
@@ -12,7 +13,9 @@ pub struct UiFonts {
 /// Los colores de un tema (los mismos campos que los .json de `Assets\Themes`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct UiTheme {
+    /// Los dos extremos del degradé del fondo (`BgDark` y `BgLight` del tema).
     pub bg: Color,
+    pub bg_light: Color,
     pub panel: Color,
     pub text: Color,
     pub accent: Color,
@@ -21,6 +24,9 @@ pub struct UiTheme {
     pub input_text: Color,
     pub button_top: Color,
     pub button_bottom: Color,
+    pub title_bar_bg: Color,
+    pub title_bar_text: Color,
+    pub progress: Color,
 }
 
 impl Default for UiTheme {
@@ -28,6 +34,7 @@ impl Default for UiTheme {
     fn default() -> Self {
         UiTheme {
             bg: Color::rgb(0x3B, 0x27, 0x14),
+            bg_light: Color::rgb(0x6B, 0x44, 0x23),
             panel: Color::rgb(0x5A, 0x3D, 0x22),
             text: Color::rgb(0xF0, 0xE1, 0xC0),
             accent: Color::rgb(0xB9, 0x8A, 0x4F),
@@ -36,8 +43,24 @@ impl Default for UiTheme {
             input_text: Color::rgb(0x3D, 0x29, 0x14),
             button_top: Color::rgb(0x7D, 0x51, 0x28),
             button_bottom: Color::rgb(0x5A, 0x3D, 0x22),
+            title_bar_bg: Color::rgb(0x2A, 0x1A, 0x0D),
+            title_bar_text: Color::rgb(0xF0, 0xE1, 0xC0),
+            progress: Color::rgb(0xC8, 0xA1, 0x65),
         }
     }
+}
+
+impl UiTheme {
+    /// ¿El color es claro? (misma cuenta que la versión en C#: luminancia mayor a 150)
+    pub fn is_light(color: Color) -> bool {
+        0.299 * color.r as f32 + 0.587 * color.g as f32 + 0.114 * color.b as f32 > 150.0
+    }
+}
+
+/// Suma (o resta) `amount` a cada canal, sin pasarse de 0 a 255 (el `Lighten` / `Darken` de la versión en C#).
+fn shift(color: Color, amount: i32) -> Color {
+    let f = |c: u8| (c as i32 + amount).clamp(0, 255) as u8;
+    Color { r: f(color.r), g: f(color.g), b: f(color.b), a: color.a }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,40 +74,96 @@ pub enum ButtonStyle {
 pub struct Button {
     pub rect: Rect,
     pub label: String,
+    pub icon: Option<IconKind>,
+    /// Tamaño del texto (14 por defecto; el botón Jugar lo usa más grande).
+    pub font_size: f32,
     pub style: ButtonStyle,
     pub enabled: bool,
+    /// false = no se dibuja ni recibe clics (por ejemplo el botón Cancelar, que solo aparece mientras se lanza el juego).
+    pub visible: bool,
     pub hovered: bool,
     pub pressed: bool,
 }
 
 impl Button {
     pub fn new(rect: Rect, label: &str, style: ButtonStyle) -> Button {
-        Button { rect, label: label.to_string(), style, enabled: true, hovered: false, pressed: false }
+        Button { rect, label: label.to_string(), icon: None, font_size: 14.0, style, enabled: true, visible: true, hovered: false, pressed: false }
     }
 
+    pub fn with_font_size(mut self, size: f32) -> Button {
+        self.font_size = size;
+        self
+    }
+
+    /// Con el ícono (si tiene) a la izquierda del texto, o solo y centrado si no hay texto.
+    pub fn with_icon(mut self, icon: IconKind) -> Button {
+        self.icon = Some(icon);
+        self
+    }
+
+    /// El aspecto de los botones de la versión en C#: degradé vertical del tema, borde de 1 px del color de acento y esquinas rectas.
+    /// Al pasar el mouse se aclara (en temas oscuros) o se oscurece (en claros); deshabilitado se ve apagado.
     pub fn draw(&self, canvas: &mut Canvas, text: &mut TextEngine, fonts: UiFonts, theme: &UiTheme, size: f32) {
-        let (mut top, mut bottom, mut fg) = match self.style {
-            ButtonStyle::Primary => (theme.accent.brighter(0.12), theme.accent.darker(0.10), theme.accent_text),
-            ButtonStyle::Normal => (theme.button_top, theme.button_bottom, theme.text),
-        };
+        let (mut top, mut bottom) = (theme.button_top, theme.button_bottom);
+        let mut fg = theme.text;
+        let mut border = theme.accent;
         if !self.enabled {
-            top = top.mix(theme.bg, 0.55);
-            bottom = bottom.mix(theme.bg, 0.55);
-            fg = fg.mix(theme.bg, 0.55);
-        } else if self.pressed {
-            top = top.darker(0.18);
-            bottom = bottom.darker(0.18);
-        } else if self.hovered {
-            top = top.brighter(0.15);
-            bottom = bottom.brighter(0.15);
+            fg = theme.text.mix(bottom, 0.55);
+            border = theme.accent.mix(bottom, 0.6);
+        } else if self.hovered || self.pressed {
+            top = if UiTheme::is_light(top) { shift(top, -14) } else { shift(top, 16) };
+            bottom = if UiTheme::is_light(bottom) { shift(bottom, -14) } else { shift(bottom, 16) };
         }
 
-        canvas.fill_rounded_gradient(self.rect, 5.0, top, bottom);
-        canvas.stroke_rounded_rect(self.rect, 5.0, 1.0, bottom.darker(0.35));
+        canvas.fill_rounded_gradient(self.rect, 0.0, top, bottom);
 
         let scale = canvas.scale();
-        let label = text.ellipsize(fonts.ui, &self.label, size, scale, self.rect.w - 12.0);
-        text.draw_centered(canvas, fonts.ui, &label, self.rect, size, fg);
+        match self.icon {
+            Some(icon) => {
+                let icon_size = (self.rect.h * 0.55).max(12.0);
+                let has_text = !self.label.is_empty();
+                let text_width = if has_text { text.measure(fonts.ui, &self.label, size, scale) } else { 0.0 };
+                let gap = if has_text { (icon_size / 3.0).max(6.0) } else { 0.0 };
+                let total = icon_size + gap + text_width;
+                let left = self.rect.x + ((self.rect.w - total) / 2.0).max(6.0);
+                let icon_rect = Rect::new(left, self.rect.y + (self.rect.h - icon_size) / 2.0, icon_size, icon_size);
+                draw_icon(canvas, icon, icon_rect, fg);
+                if has_text {
+                    let text_x = left + icon_size + gap;
+                    let label = text.ellipsize(fonts.ui, &self.label, size, scale, (self.rect.right() - 4.0 - text_x).max(1.0));
+                    let y = self.rect.y + (self.rect.h - text.line_height(fonts.ui, size, scale)) / 2.0;
+                    text.draw(canvas, fonts.ui, &label, text_x, y, size, fg);
+                }
+            }
+            None => {
+                let label = text.ellipsize(fonts.ui, &self.label, size, scale, self.rect.w - 12.0);
+                text.draw_centered(canvas, fonts.ui, &label, self.rect, size, fg);
+            }
+        }
+        canvas.stroke_rounded_rect(self.rect, 0.0, 1.0, border);
+    }
+}
+
+/// La barra de progreso de la versión en C#: fondo del panel, relleno con el color de progreso y borde de acento.
+#[derive(Clone, Debug)]
+pub struct ProgressBar {
+    pub rect: Rect,
+    /// 0.0 a 1.0.
+    pub value: f32,
+}
+
+impl ProgressBar {
+    pub fn new(rect: Rect) -> ProgressBar {
+        ProgressBar { rect, value: 0.0 }
+    }
+
+    pub fn draw(&self, canvas: &mut Canvas, theme: &UiTheme) {
+        canvas.fill_rect(self.rect, theme.panel);
+        let filled = (self.rect.w * self.value.clamp(0.0, 1.0)).floor();
+        if filled > 0.0 {
+            canvas.fill_rect(Rect::new(self.rect.x, self.rect.y, filled, self.rect.h), theme.progress);
+        }
+        canvas.stroke_rounded_rect(self.rect, 0.0, 1.0, theme.accent);
     }
 }
 
@@ -100,12 +179,15 @@ pub struct ListView {
     pub row_height: f32,
     /// true = la línea principal se escribe con la fuente "normal" (para desplegables); false = con la principal de Velin.
     pub plain_main: bool,
+    /// true = el aspecto de la lista de instancias de la versión en C#: fondo del panel, esquinas rectas con borde, texto del tema,
+    /// título en "negrita" y detalle más chico, y sin resaltar la fila al pasar el mouse. (Con `row_height` = 38.)
+    pub panel_style: bool,
 }
 
 impl ListView {
     pub fn new(rect: Rect, items: Vec<String>) -> ListView {
         let selected = if items.is_empty() { None } else { Some(0) };
-        ListView { rect, items, selected, hovered: None, scroll: 0.0, row_height: 46.0, plain_main: false }
+        ListView { rect, items, selected, hovered: None, scroll: 0.0, row_height: 46.0, plain_main: false, panel_style: false }
     }
 
     pub fn content_height(&self) -> f32 {
@@ -164,7 +246,11 @@ impl ListView {
     }
 
     pub fn draw(&self, canvas: &mut Canvas, text: &mut TextEngine, fonts: UiFonts, theme: &UiTheme) {
-        canvas.fill_rounded_rect(self.rect, 4.0, theme.input_bg);
+        if self.panel_style {
+            canvas.fill_rect(self.rect, theme.panel);
+        } else {
+            canvas.fill_rounded_rect(self.rect, 4.0, theme.input_bg);
+        }
         canvas.push_clip(self.rect);
 
         let scale = canvas.scale();
@@ -176,12 +262,14 @@ impl ListView {
             let selected = self.selected == Some(index);
             if selected {
                 canvas.fill_rect(row, theme.accent);
-            } else if self.hovered == Some(index) {
+            } else if !self.panel_style && self.hovered == Some(index) {
                 canvas.fill_rect(row, Color::rgba(0, 0, 0, 0x18));
             }
 
             let (main_color, detail_color) = if selected {
                 (theme.accent_text, theme.accent_text.mix(theme.accent, 0.35))
+            } else if self.panel_style {
+                (theme.text, theme.text.mix(theme.panel, 0.35))
             } else {
                 (theme.input_text, theme.input_text.mix(theme.input_bg, 0.45))
             };
@@ -189,6 +277,18 @@ impl ListView {
             let mut parts = self.items[index].splitn(2, '\n');
             let name = parts.next().unwrap_or("");
             let detail = parts.next();
+
+            if self.panel_style {
+                let max_width = self.rect.w - 16.0;
+                let name = text.ellipsize(fonts.plain, name, 12.0, scale, max_width);
+                text.draw(canvas, fonts.plain, &name, row.x + 6.0, row.y + 3.0, 12.0, main_color);
+                text.draw(canvas, fonts.plain, &name, row.x + 6.6, row.y + 3.0, 12.0, main_color); // segunda pasada: "negrita"
+                if let Some(detail) = detail {
+                    let detail = text.ellipsize(fonts.plain, detail, 10.0, scale, max_width);
+                    text.draw(canvas, fonts.plain, &detail, row.x + 6.0, row.y + 19.0, 10.0, detail_color);
+                }
+                continue;
+            }
 
             let max_width = self.rect.w - 28.0;
             let main_font = if self.plain_main { fonts.plain } else { fonts.ui };
@@ -202,6 +302,9 @@ impl ListView {
             }
         }
         canvas.pop_clip();
+        if self.panel_style {
+            canvas.stroke_rounded_rect(self.rect, 0.0, 1.0, Color::rgba(0, 0, 0, 170));
+        }
 
         // Barra de scroll.
         let max_scroll = self.max_scroll();
@@ -209,7 +312,8 @@ impl ListView {
             let thumb_h = (self.rect.h * self.rect.h / self.content_height()).max(20.0);
             let thumb_y = self.rect.y + (self.rect.h - thumb_h) * (self.scroll / max_scroll);
             let thumb = Rect::new(self.rect.right() - 7.0, thumb_y + 1.0, 4.0, thumb_h - 2.0);
-            canvas.fill_rounded_rect(thumb, 2.0, theme.input_text.with_alpha(90));
+            let thumb_color = if self.panel_style { theme.text } else { theme.input_text };
+            canvas.fill_rounded_rect(thumb, 2.0, thumb_color.with_alpha(90));
         }
     }
 }

@@ -12,6 +12,7 @@ pub mod font_choices;
 pub mod game_launcher;
 pub mod http;
 pub mod ids;
+pub mod instance_view;
 pub mod instances;
 pub mod java_args_builder;
 pub mod java_info;

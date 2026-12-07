@@ -81,3 +81,10 @@ velin-cli log Prueba
 
 - [x] Cuentas: `account_manager`, `microsoft_auth` (código de dispositivo), `secret_protector` (DPAPI en Windows; en Linux falta el llavero)
 - [ ] Login de Microsoft por navegador (PKCE), como en el C#
+
+## Ventana principal (tanda 9)
+
+`proto-propio` ahora es la ventana de Velin 2.0: sin bordes de Windows, con barra de título propia (ícono, minimizar, cerrar), degradé de
+fondo, botones con íconos, lista de instancias reales (orden y grupo de `settings.json`), cuenta, barra de progreso, estado y Cancelar.
+"Jugar" (o doble clic / Enter) prepara y arranca Minecraft en un hilo aparte, con el mismo núcleo que usa `velin-cli`.
+Todavía sin pantalla: crear/borrar instancias, mods, modpacks, contenido, vault y cuentas (el estado lo dice).

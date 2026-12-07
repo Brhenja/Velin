@@ -2,6 +2,8 @@
 //! leerlos), igual que la versión en C#: el mismo archivo sirve en las dos. Otros sistemas necesitan su propia implementación (el
 //! llavero del sistema); hasta entonces no se pueden guardar cuentas de Microsoft ahí, y se dice claro.
 
+// Solo la usan DPAPI (Windows) y el protector de pruebas.
+#[cfg(any(windows, test))]
 use super::base64;
 
 pub trait SecretProtector: Send + Sync {

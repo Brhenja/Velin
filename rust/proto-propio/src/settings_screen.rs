@@ -4,7 +4,8 @@
 use velin_core::models::{AppSettings, ThemeDefinition};
 use velin_core::services::font_choices::{normalize_ui_style, UI_STYLE_LEGACY, UI_STYLE_NEW};
 use velin_core::services::language::{LanguageInfo, Localization};
-use velin_ui::{Button, ButtonStyle, Checkbox, Control, Dropdown, Form, InputFilter, Rect, TextBox, UiTheme};
+use crate::screen::{TOP, WINDOW_WIDTH};
+use velin_ui::{Button, ButtonStyle, Canvas, Checkbox, Control, Dropdown, Form, InputFilter, Rect, RgbaImage, TextBox, TextEngine, TitleBar, UiFonts, UiTheme};
 
 pub const ID_LANGUAGE: &str = "language";
 pub const ID_THEME: &str = "theme";
@@ -25,6 +26,8 @@ pub const MAX_RAM_MB: i32 = 131072;
 
 pub struct SettingsScreen {
     pub form: Form,
+    /// La barra de título (la misma que la de la ventana principal).
+    pub title: TitleBar,
     languages: Vec<LanguageInfo>,
     theme_names: Vec<String>,
 }
@@ -38,34 +41,34 @@ impl SettingsScreen {
 
         // Idioma, tema y estilo de interfaz: desplegables.
         let language_index = languages.iter().position(|l| l.code.eq_ignore_ascii_case(&settings.language)).unwrap_or(0);
-        form.add_label(Rect::new(label_x, 26.0, 200.0, 20.0), &loc.t("lbl_language"), false);
+        form.add_label(Rect::new(label_x, TOP + 26.0, 200.0, 20.0), &loc.t("lbl_language"), false);
         let names: Vec<String> = languages.iter().map(|l| l.name.clone()).collect();
-        form.add(ID_LANGUAGE, Control::Drop(Dropdown::new(Rect::new(control_x, 20.0, control_w, 28.0), names, language_index)));
+        form.add(ID_LANGUAGE, Control::Drop(Dropdown::new(Rect::new(control_x, TOP + 20.0, control_w, 28.0), names, language_index)));
 
         let theme_names: Vec<String> = themes.iter().map(|t| t.name.clone()).collect();
         let theme_index = theme_names.iter().position(|n| *n == settings.theme_name).unwrap_or(0);
-        form.add_label(Rect::new(label_x, 68.0, 200.0, 20.0), &loc.t("lbl_theme"), false);
-        form.add(ID_THEME, Control::Drop(Dropdown::new(Rect::new(control_x, 62.0, control_w, 28.0), theme_names.clone(), theme_index)));
+        form.add_label(Rect::new(label_x, TOP + 68.0, 200.0, 20.0), &loc.t("lbl_theme"), false);
+        form.add(ID_THEME, Control::Drop(Dropdown::new(Rect::new(control_x, TOP + 62.0, control_w, 28.0), theme_names.clone(), theme_index)));
 
         let style_index = if normalize_ui_style(Some(&settings.ui_style)) == UI_STYLE_LEGACY { 1 } else { 0 };
-        form.add_label(Rect::new(label_x, 110.0, 200.0, 20.0), &loc.t("lbl_ui_style"), false);
-        form.add(ID_UI_STYLE, Control::Drop(Dropdown::new(Rect::new(control_x, 104.0, control_w, 28.0), vec!["Velin New".to_string(), "Velin Legacy".to_string()], style_index)));
+        form.add_label(Rect::new(label_x, TOP + 110.0, 200.0, 20.0), &loc.t("lbl_ui_style"), false);
+        form.add(ID_UI_STYLE, Control::Drop(Dropdown::new(Rect::new(control_x, TOP + 104.0, control_w, 28.0), vec!["Velin New".to_string(), "Velin Legacy".to_string()], style_index)));
 
         // Usuario y RAM: cajas de texto.
-        form.add_label(Rect::new(label_x, 152.0, 200.0, 20.0), &loc.t("lbl_default_username"), false);
-        let mut username = TextBox::new(Rect::new(control_x, 146.0, control_w, 28.0), &settings.default_username);
+        form.add_label(Rect::new(label_x, TOP + 152.0, 200.0, 20.0), &loc.t("lbl_default_username"), false);
+        let mut username = TextBox::new(Rect::new(control_x, TOP + 146.0, control_w, 28.0), &settings.default_username);
         username.editor.max_len = Some(16);
         form.add(ID_USERNAME, Control::Text(username));
 
-        form.add_label(Rect::new(label_x, 194.0, 200.0, 20.0), &loc.t("lbl_default_ram"), false);
-        let mut ram = TextBox::new(Rect::new(control_x, 188.0, 140.0, 28.0), &settings.default_ram_mb.to_string());
+        form.add_label(Rect::new(label_x, TOP + 194.0, 200.0, 20.0), &loc.t("lbl_default_ram"), false);
+        let mut ram = TextBox::new(Rect::new(control_x, TOP + 188.0, 140.0, 28.0), &settings.default_ram_mb.to_string());
         ram.filter = InputFilter::Digits;
         ram.editor.max_len = Some(6);
         form.add(ID_RAM, Control::Text(ram));
 
         // La key de CurseForge: el texto es largo, va arriba de su caja.
-        form.add_label(Rect::new(label_x, 232.0, 596.0, 20.0), &loc.t("lbl_cf_key"), false);
-        let mut key = TextBox::new(Rect::new(label_x, 254.0, 596.0, 28.0), &settings.curse_forge_api_key);
+        form.add_label(Rect::new(label_x, TOP + 232.0, 596.0, 20.0), &loc.t("lbl_cf_key"), false);
+        let mut key = TextBox::new(Rect::new(label_x, TOP + 254.0, 596.0, 28.0), &settings.curse_forge_api_key);
         key.placeholder = "console.curseforge.com".to_string();
         form.add(ID_CF_KEY, Control::Text(key));
 
@@ -78,13 +81,20 @@ impl SettingsScreen {
             (ID_CHECK_UPDATES, "chk_check_updates", settings.check_updates_on_start),
         ];
         for (i, (id, key, value)) in checks.iter().enumerate() {
-            form.add(id, Control::Check(Checkbox::new(Rect::new(label_x, 300.0 + i as f32 * 30.0, 612.0, 24.0), &loc.t(key), *value)));
+            form.add(id, Control::Check(Checkbox::new(Rect::new(label_x, TOP + (300.0 + i as f32 * 30.0), 612.0, 24.0), &loc.t(key), *value)));
         }
 
-        form.add(ID_SAVE, Control::Button(Button::new(Rect::new(428.0, 474.0, 100.0, 34.0), &loc.t("btn_save"), ButtonStyle::Primary)));
-        form.add(ID_CANCEL, Control::Button(Button::new(Rect::new(536.0, 474.0, 100.0, 34.0), &loc.t("btn_cancel"), ButtonStyle::Normal)));
+        form.add(ID_SAVE, Control::Button(Button::new(Rect::new(428.0, TOP + 474.0, 100.0, 34.0), &loc.t("btn_save"), ButtonStyle::Primary)));
+        form.add(ID_CANCEL, Control::Button(Button::new(Rect::new(536.0, TOP + 474.0, 100.0, 34.0), &loc.t("btn_cancel"), ButtonStyle::Normal)));
 
-        SettingsScreen { form, languages, theme_names }
+        let title = TitleBar::new(&loc.t("btn_settings"), WINDOW_WIDTH, Some(RgbaImage::velin_icon()));
+        SettingsScreen { form, title, languages, theme_names }
+    }
+
+    /// Dibuja la pantalla: fondo, barra de título y controles. `region` = solo esa zona (o toda la ventana si es `None`).
+    pub fn draw(&self, canvas: &mut Canvas, text: &mut TextEngine, fonts: UiFonts, region: Option<Rect>) {
+        let theme = self.form.theme.clone();
+        self.form.draw_with(canvas, text, fonts, region, |canvas, text| self.title.draw(canvas, text, fonts, &theme));
     }
 
     /// Los ajustes que quedaron en el formulario, sobre una copia de `base` (todo lo que esta pantalla no muestra se conserva).
@@ -202,8 +212,8 @@ mod tests {
         let mut ctx = TextCtx { text: &mut text, fonts, scale: 1.0, clipboard: &mut clip };
 
         // Usuario: clic en la caja, seleccionar todo y escribir un nombre con acentos.
-        screen.form.mouse_down(&mut ctx, 300.0, 160.0, Modifiers::NONE, 1000);
-        screen.form.mouse_up(300.0, 160.0);
+        screen.form.mouse_down(&mut ctx, 300.0, 160.0 + TOP, Modifiers::NONE, 1000);
+        screen.form.mouse_up(300.0, 160.0 + TOP);
         screen.form.key(&mut ctx, &Key::Char("a".into()), Modifiers::CTRL);
         screen.form.key(&mut ctx, &Key::Char("Ñandú".into()), Modifiers::NONE);
 
