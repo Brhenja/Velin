@@ -1,155 +1,628 @@
-//! La pantalla de Ajustes (sección General) hecha con la interfaz propia: listas desplegables, cajas de texto y casillas.
-//! Lee y escribe el mismo `settings.json` que la versión en C#. No sabe nada de ventanas.
+//! La pantalla de Ajustes, con la misma forma que la de la versión en C#: a la izquierda la lista de secciones (General, Juego, Java,
+//! Contenido, Sonido, Red y datos, Acerca de), a la derecha las opciones de la sección elegida, y abajo Guardar y Cerrar.
+//! Lee y escribe el mismo `settings.json` que la versión en C#. No sabe nada de ventanas: devuelve `SettingsEvent`s.
 
-use velin_core::models::{AppSettings, ThemeDefinition};
-use velin_core::services::font_choices::{normalize_ui_style, UI_STYLE_LEGACY, UI_STYLE_NEW};
-use velin_core::services::language::{LanguageInfo, Localization};
 use crate::screen::{TOP, WINDOW_WIDTH};
-use velin_ui::{Button, ButtonStyle, Canvas, Checkbox, Control, Dropdown, Form, InputFilter, Rect, RgbaImage, TextBox, TextEngine, TitleBar, UiFonts, UiTheme};
+use velin_core::models::{AppSettings, ThemeDefinition};
+use velin_core::services::font_choices::{self, normalize_ui_style, UI_STYLE_LEGACY, UI_STYLE_NEW};
+use velin_core::services::language::{self, LanguageInfo, Localization};
+use velin_core::services::paths::Paths;
+use velin_core::services::{app_info, cache};
+use velin_ui::{
+    Button, ButtonStyle, Canvas, Checkbox, Control, Dropdown, Form, FormEvent, InputFilter, Key, ListView, Modifiers, Rect, RgbaImage, TextBox, TextCtx, TextEngine,
+    TitleBar, TitleHit, UiFonts, UiTheme,
+};
 
 pub const ID_LANGUAGE: &str = "language";
 pub const ID_THEME: &str = "theme";
+pub const ID_FONT: &str = "font";
 pub const ID_UI_STYLE: &str = "ui_style";
 pub const ID_USERNAME: &str = "username";
-pub const ID_RAM: &str = "ram";
-pub const ID_CF_KEY: &str = "cf_key";
 pub const ID_SPLASH: &str = "splash";
-pub const ID_CLICK: &str = "click";
 pub const ID_CONFIRM_DELETE: &str = "confirm_delete";
 pub const ID_KEEP_OPEN: &str = "keep_open";
 pub const ID_CHECK_UPDATES: &str = "check_updates";
+pub const ID_RAM: &str = "ram";
+pub const ID_OPT_FLAGS: &str = "opt_flags";
+pub const ID_JVM_ARGS: &str = "jvm_args";
+pub const ID_BACKUP: &str = "backup";
+pub const ID_GRAAL_BTN: &str = "graal_btn";
+pub const ID_GRAAL_ENABLED: &str = "graal_enabled";
+pub const ID_SEMERU_MAJOR: &str = "semeru_major";
+pub const ID_SEMERU_BTN: &str = "semeru_btn";
+pub const ID_SEMERU_ENABLED: &str = "semeru_enabled";
+pub const ID_SOURCE: &str = "source";
+pub const ID_CF_KEY: &str = "cf_key";
+pub const ID_WIN_FILES: &str = "win_files";
+pub const ID_CLICK: &str = "click";
+pub const ID_PROXY: &str = "proxy";
+pub const ID_OPEN_DATA: &str = "open_data";
+pub const ID_CLEAR_CACHE: &str = "clear_cache";
+pub const ID_UPDATE_BTN: &str = "update_btn";
 pub const ID_SAVE: &str = "save";
 pub const ID_CANCEL: &str = "cancel";
 
-pub const MIN_RAM_MB: i32 = 256;
-pub const MAX_RAM_MB: i32 = 131072;
+pub const MIN_RAM_MB: i32 = 512;
+pub const MAX_RAM_MB: i32 = 32768;
+
+/// Alto del contenido de Ajustes en el C# (`LockSize(660, 540)`); con la barra de título, la ventana crece a `SETTINGS_HEIGHT`.
+pub const SETTINGS_CONTENT_HEIGHT: f32 = 540.0;
+pub const SETTINGS_HEIGHT: f32 = SETTINGS_CONTENT_HEIGHT + TOP;
+
+const PANEL_X: f32 = 176.0;
+const SECTION_KEYS: [&str; 7] = ["nav_general", "nav_game", "nav_java", "nav_content", "nav_sound", "nav_network", "nav_about"];
+const SECTION_NETWORK: usize = 5;
+const SECTION_ABOUT: usize = 6;
+const SEMERU_MAJORS: [i32; 3] = [8, 17, 21];
+
+/// Lo que pasa en la pantalla de Ajustes y tiene que atender quien la maneja.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SettingsEvent {
+    Save,
+    /// Cerrar sin guardar.
+    Close,
+    DragWindow,
+    Minimize,
+    /// Se eligió otro tema: mostrarlo en el acto.
+    ThemeChanged,
+    /// Se eligió otro idioma: mostrarlo en el acto.
+    LanguageChanged,
+    OpenUrl(String),
+    OpenDataFolder,
+}
+
+#[derive(Clone, Debug)]
+struct Link {
+    section: usize,
+    rect: Rect,
+    text: String,
+    url: String,
+    hovered: bool,
+}
 
 pub struct SettingsScreen {
-    pub form: Form,
-    /// La barra de título (la misma que la de la ventana principal).
-    pub title: TitleBar,
+    /// Fondo, lista de secciones, Guardar y Cerrar.
+    base: Form,
+    /// Las opciones de cada sección (un formulario por sección, sin fondo propio).
+    panels: Vec<Form>,
+    nav: ListView,
+    title: TitleBar,
+    section: usize,
     languages: Vec<LanguageInfo>,
     theme_names: Vec<String>,
+    /// El valor que se guarda para cada opción del desplegable de fuentes ("" = la predeterminada).
+    font_values: Vec<String>,
+    links: Vec<Link>,
+    paths: Paths,
+    cache_template: String,
+    cache_text: String,
+    proxy_invalid: String,
+    /// Un aviso (por ejemplo un proxy mal escrito) que se muestra abajo a la izquierda.
+    message: String,
+}
+
+fn px(x: f32, y: f32, w: f32, h: f32) -> Rect {
+    Rect::new(PANEL_X + x, 12.0 + TOP + y, w, h)
+}
+
+/// La zona de las opciones de la sección (a la derecha de la lista, arriba de Guardar y Cerrar).
+fn panel_area() -> Rect {
+    Rect::new(PANEL_X, 12.0 + TOP, 472.0, 470.0)
+}
+
+fn window_rect() -> Rect {
+    Rect::new(0.0, 0.0, WINDOW_WIDTH, SETTINGS_HEIGHT)
+}
+
+fn union(a: Rect, b: Rect) -> Rect {
+    let (x0, y0) = (a.x.min(b.x), a.y.min(b.y));
+    let (x1, y1) = (a.right().max(b.right()), a.bottom().max(b.bottom()));
+    Rect::new(x0, y0, x1 - x0, y1 - y0)
+}
+
+fn check(rect: Rect, label: &str, value: bool) -> Control {
+    Control::Check(Checkbox::new(rect, label, value))
+}
+
+fn disabled_button(rect: Rect, label: &str) -> Control {
+    let mut b = Button::new(rect, label, ButtonStyle::Normal).with_font_size(13.0);
+    b.enabled = false;
+    Control::Button(b)
 }
 
 impl SettingsScreen {
-    pub fn new(settings: &AppSettings, loc: &Localization, languages: Vec<LanguageInfo>, themes: &[ThemeDefinition], ui_theme: UiTheme) -> SettingsScreen {
-        let mut form = Form::new(ui_theme);
-        let label_x = 24.0;
-        let control_x = 240.0;
-        let control_w = 380.0;
+    pub fn new(settings: &AppSettings, loc: &Localization, languages: Vec<LanguageInfo>, themes: &[ThemeDefinition], ui_theme: UiTheme, paths: &Paths) -> SettingsScreen {
+        let new_panel = || {
+            let mut f = Form::new(ui_theme.clone());
+            f.background = false;
+            f
+        };
+        let mut links: Vec<Link> = Vec::new();
 
-        // Idioma, tema y estilo de interfaz: desplegables.
+        // ───── General ─────
+        let mut g = new_panel();
+        g.add_label(px(0.0, 0.0, 300.0, 20.0), &loc.t("lbl_language"), false);
         let language_index = languages.iter().position(|l| l.code.eq_ignore_ascii_case(&settings.language)).unwrap_or(0);
-        form.add_label(Rect::new(label_x, TOP + 26.0, 200.0, 20.0), &loc.t("lbl_language"), false);
-        let names: Vec<String> = languages.iter().map(|l| l.name.clone()).collect();
-        form.add(ID_LANGUAGE, Control::Drop(Dropdown::new(Rect::new(control_x, TOP + 20.0, control_w, 28.0), names, language_index)));
+        let language_names: Vec<String> = languages.iter().map(|l| l.name.clone()).collect();
+        g.add(ID_LANGUAGE, Control::Drop(Dropdown::new(px(0.0, 22.0, 260.0, 24.0), language_names, language_index)));
 
+        g.add_label(px(0.0, 58.0, 220.0, 20.0), &loc.t("lbl_theme"), false);
+        g.add_label(px(236.0, 58.0, 220.0, 20.0), &loc.t("lbl_font"), false);
         let theme_names: Vec<String> = themes.iter().map(|t| t.name.clone()).collect();
         let theme_index = theme_names.iter().position(|n| *n == settings.theme_name).unwrap_or(0);
-        form.add_label(Rect::new(label_x, TOP + 68.0, 200.0, 20.0), &loc.t("lbl_theme"), false);
-        form.add(ID_THEME, Control::Drop(Dropdown::new(Rect::new(control_x, TOP + 62.0, control_w, 28.0), theme_names.clone(), theme_index)));
+        g.add(ID_THEME, Control::Drop(Dropdown::new(px(0.0, 80.0, 220.0, 24.0), theme_names.clone(), theme_index)));
 
+        // Fuente: la predeterminada y la propia de Velin (las demás necesitan cargar fuentes del sistema, que todavía no se puede).
+        let mut font_labels = vec![loc.t("font_default"), font_choices::MEDIEVAL.to_string()];
+        let mut font_values = vec![String::new(), font_choices::MEDIEVAL.to_string()];
+        let saved_font = font_choices::normalize(Some(settings.ui_font.as_str()));
+        let font_index = if saved_font.is_empty() {
+            0
+        } else if let Some(i) = font_values.iter().position(|v| *v == saved_font) {
+            i
+        } else {
+            // Una fuente elegida en la versión en C#: se conserva para no perderla al guardar.
+            font_labels.push(saved_font.clone());
+            font_values.push(saved_font);
+            font_values.len() - 1
+        };
+        let mut font = Dropdown::new(px(236.0, 80.0, 220.0, 24.0), font_labels, font_index);
+        font.enabled = language::cjk_font_names(loc.lang()).is_empty();
+        g.add(ID_FONT, Control::Drop(font));
+        g.add_text(px(0.0, 108.0, 456.0, 30.0), &loc.t("lbl_themes_hint"), 11.0, true, false, true);
+
+        g.add_label(px(0.0, 140.0, 300.0, 20.0), &loc.t("lbl_ui_style"), false);
         let style_index = if normalize_ui_style(Some(&settings.ui_style)) == UI_STYLE_LEGACY { 1 } else { 0 };
-        form.add_label(Rect::new(label_x, TOP + 110.0, 200.0, 20.0), &loc.t("lbl_ui_style"), false);
-        form.add(ID_UI_STYLE, Control::Drop(Dropdown::new(Rect::new(control_x, TOP + 104.0, control_w, 28.0), vec!["Velin New".to_string(), "Velin Legacy".to_string()], style_index)));
+        g.add(ID_UI_STYLE, Control::Drop(Dropdown::new(px(0.0, 162.0, 220.0, 24.0), vec!["Velin New".to_string(), "Velin Legacy".to_string()], style_index)));
 
-        // Usuario y RAM: cajas de texto.
-        form.add_label(Rect::new(label_x, TOP + 152.0, 200.0, 20.0), &loc.t("lbl_default_username"), false);
-        let mut username = TextBox::new(Rect::new(control_x, TOP + 146.0, control_w, 28.0), &settings.default_username);
+        g.add_label(px(0.0, 198.0, 300.0, 20.0), &loc.t("lbl_default_username"), false);
+        let mut username = TextBox::new(px(0.0, 220.0, 200.0, 24.0), &settings.default_username);
         username.editor.max_len = Some(16);
-        form.add(ID_USERNAME, Control::Text(username));
+        g.add(ID_USERNAME, Control::Text(username));
 
-        form.add_label(Rect::new(label_x, TOP + 194.0, 200.0, 20.0), &loc.t("lbl_default_ram"), false);
-        let mut ram = TextBox::new(Rect::new(control_x, TOP + 188.0, 140.0, 28.0), &settings.default_ram_mb.to_string());
+        g.add(ID_SPLASH, check(px(0.0, 258.0, 460.0, 24.0), &loc.t("chk_splash"), settings.show_splash));
+        g.add(ID_CONFIRM_DELETE, check(px(0.0, 288.0, 460.0, 24.0), &loc.t("chk_confirm_delete"), settings.confirm_delete));
+        g.add(ID_KEEP_OPEN, check(px(0.0, 318.0, 460.0, 40.0), &loc.t("chk_keep_open"), settings.keep_launcher_open));
+        g.add(ID_CHECK_UPDATES, check(px(0.0, 364.0, 460.0, 24.0), &loc.t("chk_check_updates"), settings.check_updates_on_start));
+
+        // ───── Juego ─────
+        let mut game = new_panel();
+        game.add_label(px(0.0, 0.0, 400.0, 20.0), &loc.t("lbl_default_ram"), false);
+        let mut ram = TextBox::new(px(0.0, 22.0, 150.0, 24.0), &settings.default_ram_mb.to_string());
         ram.filter = InputFilter::Digits;
-        ram.editor.max_len = Some(6);
-        form.add(ID_RAM, Control::Text(ram));
+        ram.editor.max_len = Some(5);
+        game.add(ID_RAM, Control::Text(ram));
+        game.add(ID_OPT_FLAGS, check(px(0.0, 62.0, 460.0, 40.0), &loc.t("chk_optimized_flags"), settings.use_optimized_flags));
+        game.add_label(px(0.0, 108.0, 400.0, 20.0), &loc.t("lbl_global_jvm"), false);
+        game.add(ID_JVM_ARGS, Control::Text(TextBox::new(px(0.0, 130.0, 440.0, 24.0), &settings.global_jvm_args)));
+        game.add_text(px(0.0, 158.0, 456.0, 30.0), &loc.t("lbl_global_jvm_hint"), 11.0, true, false, true);
+        game.add(ID_BACKUP, check(px(0.0, 192.0, 460.0, 40.0), &loc.t("chk_backup"), settings.backup_worlds_enabled));
 
-        // La key de CurseForge: el texto es largo, va arriba de su caja.
-        form.add_label(Rect::new(label_x, TOP + 232.0, 596.0, 20.0), &loc.t("lbl_cf_key"), false);
-        let mut key = TextBox::new(Rect::new(label_x, TOP + 254.0, 596.0, 28.0), &settings.curse_forge_api_key);
-        key.placeholder = "console.curseforge.com".to_string();
-        form.add(ID_CF_KEY, Control::Text(key));
+        // ───── Java opcionales (se instalan desde la versión en C#; acá todavía no) ─────
+        let mut java = new_panel();
+        java.add_text(px(0.0, 0.0, 456.0, 24.0), &loc.t("lbl_java_optional"), 14.0, false, true, false);
+        java.add_text(px(0.0, 28.0, 450.0, 48.0), &loc.t("lbl_java_hint"), 11.0, true, false, true);
+        java.add_label(px(0.0, 80.0, 300.0, 20.0), &loc.t("java_graal_title"), false);
+        java.add_label(px(0.0, 106.0, 190.0, 20.0), &loc.t("java_status_missing"), false);
+        java.add(ID_GRAAL_BTN, disabled_button(px(196.0, 102.0, 120.0, 28.0), &loc.t("btn_download")));
+        let mut graal = Checkbox::new(px(330.0, 104.0, 130.0, 24.0), &loc.t("chk_java_enabled"), false);
+        graal.enabled = false;
+        java.add(ID_GRAAL_ENABLED, Control::Check(graal));
+        java.add_label(px(0.0, 128.0, 300.0, 20.0), &loc.t("java_semeru_title"), false);
+        let majors: Vec<String> = SEMERU_MAJORS.iter().map(|m| format!("Java {m}")).collect();
+        java.add(ID_SEMERU_MAJOR, Control::Drop(Dropdown::new(px(0.0, 150.0, 90.0, 24.0), majors, SEMERU_MAJORS.len() - 1)));
+        java.add_label(px(98.0, 154.0, 92.0, 20.0), &loc.t("java_status_missing"), false);
+        java.add(ID_SEMERU_BTN, disabled_button(px(196.0, 148.0, 120.0, 28.0), &loc.t("btn_download")));
+        let mut semeru = Checkbox::new(px(330.0, 150.0, 130.0, 24.0), &loc.t("chk_java_enabled"), false);
+        semeru.enabled = false;
+        java.add(ID_SEMERU_ENABLED, Control::Check(semeru));
+        java.add_text(px(0.0, 202.0, 456.0, 36.0), "Instalar o quitar estos Java desde Velin 2.0 todavía no está disponible; se hace desde la versión 1.x.", 11.0, true, false, true);
 
-        // Casillas.
-        let checks: [(&str, &str, bool); 5] = [
-            (ID_SPLASH, "chk_splash", settings.show_splash),
-            (ID_CLICK, "chk_click", settings.click_sound_enabled),
-            (ID_CONFIRM_DELETE, "chk_confirm_delete", settings.confirm_delete),
-            (ID_KEEP_OPEN, "chk_keep_open", settings.keep_launcher_open),
-            (ID_CHECK_UPDATES, "chk_check_updates", settings.check_updates_on_start),
-        ];
-        for (i, (id, key, value)) in checks.iter().enumerate() {
-            form.add(id, Control::Check(Checkbox::new(Rect::new(label_x, TOP + (300.0 + i as f32 * 30.0), 612.0, 24.0), &loc.t(key), *value)));
-        }
+        // ───── Contenido ─────
+        let mut content = new_panel();
+        content.add_label(px(0.0, 0.0, 400.0, 20.0), &loc.t("lbl_default_source"), false);
+        let source_index = if settings.default_content_source.eq_ignore_ascii_case("curseforge") { 1 } else { 0 };
+        content.add(ID_SOURCE, Control::Drop(Dropdown::new(px(0.0, 22.0, 200.0, 24.0), vec!["Modrinth".to_string(), "CurseForge".to_string()], source_index)));
+        content.add_label(px(0.0, 62.0, 456.0, 20.0), &loc.t("lbl_cf_key"), false);
+        content.add(ID_CF_KEY, Control::Text(TextBox::new(px(0.0, 84.0, 340.0, 24.0), &settings.curse_forge_api_key)));
+        links.push(Link { section: 3, rect: px(0.0, 112.0, 456.0, 18.0), text: loc.t("lbl_cf_key_link"), url: "https://console.curseforge.com/".to_string(), hovered: false });
+        content.add(ID_WIN_FILES, check(px(0.0, 152.0, 460.0, 40.0), &loc.t("chk_windows_file_manager"), settings.use_windows_file_manager));
 
-        form.add(ID_SAVE, Control::Button(Button::new(Rect::new(428.0, TOP + 474.0, 100.0, 34.0), &loc.t("btn_save"), ButtonStyle::Primary)));
-        form.add(ID_CANCEL, Control::Button(Button::new(Rect::new(536.0, TOP + 474.0, 100.0, 34.0), &loc.t("btn_cancel"), ButtonStyle::Normal)));
+        // ───── Sonido ─────
+        let mut sound = new_panel();
+        sound.add(ID_CLICK, check(px(0.0, 0.0, 460.0, 24.0), &loc.t("chk_click"), settings.click_sound_enabled));
 
-        let title = TitleBar::new(&loc.t("btn_settings"), WINDOW_WIDTH, Some(RgbaImage::velin_icon()));
-        SettingsScreen { form, title, languages, theme_names }
+        // ───── Red y datos ─────
+        let mut network = new_panel();
+        network.add_label(px(0.0, 0.0, 400.0, 20.0), &loc.t("lbl_proxy"), false);
+        let proxy_text = if !settings.proxy_host.is_empty() && settings.proxy_port > 0 { format!("{}:{}", settings.proxy_host, settings.proxy_port) } else { String::new() };
+        network.add(ID_PROXY, Control::Text(TextBox::new(px(0.0, 22.0, 340.0, 24.0), &proxy_text)));
+        network.add(ID_OPEN_DATA, Control::Button(Button::new(px(0.0, 70.0, 220.0, 30.0), &loc.t("btn_open_data"), ButtonStyle::Normal).with_font_size(13.0)));
+        network.add(ID_CLEAR_CACHE, Control::Button(Button::new(px(0.0, 144.0, 220.0, 30.0), &loc.t("btn_clear_cache"), ButtonStyle::Normal).with_font_size(13.0)));
+
+        // ───── Acerca de ─────
+        let mut about = new_panel();
+        about.add_text(px(0.0, 0.0, 456.0, 30.0), &format!("Velin {}", app_info::VERSION), 18.0, false, true, false);
+        about.add_text(px(0.0, 36.0, 456.0, 24.0), &loc.t("lbl_credit"), 11.0, true, false, true);
+        links.push(Link { section: SECTION_ABOUT, rect: px(0.0, 62.0, 456.0, 20.0), text: format!("GitHub: {}", app_info::REPO_URL), url: app_info::REPO_URL.to_string(), hovered: false });
+        about.add(ID_UPDATE_BTN, disabled_button(px(0.0, 96.0, 220.0, 30.0), &loc.t("btn_check_launcher_updates")));
+        about.add_text(px(0.0, 136.0, 450.0, 64.0), &loc.t("lbl_about_disclaimer"), 11.0, true, false, true);
+
+        // ───── Lo de siempre: la lista de secciones y los botones de abajo ─────
+        let mut base = Form::new(ui_theme);
+        base.add(ID_SAVE, Control::Button(Button::new(Rect::new(442.0, 492.0 + TOP, 100.0, 32.0), &loc.t("btn_save"), ButtonStyle::Normal).with_font_size(13.0)));
+        base.add(ID_CANCEL, Control::Button(Button::new(Rect::new(548.0, 492.0 + TOP, 100.0, 32.0), &loc.t("btn_close"), ButtonStyle::Normal).with_font_size(13.0)));
+
+        let mut nav = ListView::new(Rect::new(12.0, 12.0 + TOP, 150.0, 470.0), SECTION_KEYS.iter().map(|k| loc.t(k)).collect());
+        nav.row_height = 30.0;
+        nav.panel_style = true;
+        nav.selected = Some(0);
+
+        let paths = paths.clone();
+        let cache_template = loc.t("lbl_cache_size");
+        let mut screen = SettingsScreen {
+            base,
+            panels: vec![g, game, java, content, sound, network, about],
+            nav,
+            title: TitleBar::new(&loc.t("settings_title"), WINDOW_WIDTH, Some(RgbaImage::velin_icon())),
+            section: 0,
+            languages,
+            theme_names,
+            font_values,
+            links,
+            paths,
+            cache_template,
+            cache_text: String::new(),
+            proxy_invalid: loc.t("proxy_invalid"),
+            message: String::new(),
+        };
+        screen.refresh_cache_text();
+        screen
     }
+
+    // ───────── Secciones ─────────
+
+    pub fn section(&self) -> usize {
+        self.section
+    }
+
+    /// Muestra otra sección (le saca el foco a lo que tenía la anterior).
+    pub fn select_section(&mut self, index: usize) {
+        let index = index.min(self.panels.len() - 1);
+        if index == self.section {
+            return;
+        }
+        self.panels[self.section].blur(window_rect());
+        self.section = index;
+        self.nav.selected = Some(index);
+        self.base.mark_all(window_rect());
+    }
+
+    fn refresh_cache_text(&mut self) {
+        let mb = cache::megabytes_text(cache::size_bytes(&self.paths.cache_dir()));
+        self.cache_text = self.cache_template.replace("{0}", &mb);
+        self.base.mark(px(0.0, 112.0, 456.0, 28.0));
+    }
+
+    /// Muestra (o borra, con "") un aviso abajo a la izquierda.
+    pub fn set_message(&mut self, text: &str) {
+        self.message = text.to_string();
+        self.base.mark(Rect::new(12.0, 488.0 + TOP, 420.0, 40.0));
+    }
+
+    // ───────── Tema ─────────
 
     /// El nombre del tema que está elegido ahora en el desplegable (aunque todavía no se haya guardado).
     pub fn selected_theme_name(&self) -> Option<String> {
-        self.form.selected(ID_THEME).and_then(|i| self.theme_names.get(i)).cloned()
+        self.panels[0].selected(ID_THEME).and_then(|i| self.theme_names.get(i)).cloned()
     }
 
-    /// Cambia los colores de la pantalla en el acto (vista previa del tema elegido).
+    /// El código del idioma que está elegido ahora en el desplegable.
+    pub fn selected_language(&self) -> Option<String> {
+        self.panels[0].selected(ID_LANGUAGE).and_then(|i| self.languages.get(i)).map(|l| l.code.clone())
+    }
+
+    /// Cambia los colores de toda la pantalla en el acto (vista previa del tema elegido).
     pub fn set_theme(&mut self, theme: UiTheme) {
-        self.form.theme = theme;
-        self.form.mark_all(Rect::new(0.0, 0.0, WINDOW_WIDTH, crate::screen::WINDOW_HEIGHT));
+        self.base.theme = theme.clone();
+        for panel in &mut self.panels {
+            panel.theme = theme.clone();
+        }
+        self.base.mark_all(window_rect());
     }
 
-    /// Dibuja la pantalla: fondo, barra de título y controles. `region` = solo esa zona (o toda la ventana si es `None`).
-    pub fn draw(&self, canvas: &mut Canvas, text: &mut TextEngine, fonts: UiFonts, region: Option<Rect>) {
-        let theme = self.form.theme.clone();
-        self.form.draw_with(canvas, text, fonts, region, |canvas, text| self.title.draw(canvas, text, fonts, &theme));
-    }
+    // ───────── Guardar ─────────
 
-    /// Los ajustes que quedaron en el formulario, sobre una copia de `base` (todo lo que esta pantalla no muestra se conserva).
-    pub fn collect(&self, base: &AppSettings) -> AppSettings {
+    fn collect_inner(&self, base: &AppSettings, strict: bool) -> Result<AppSettings, String> {
+        let g = &self.panels[0];
+        let game = &self.panels[1];
+        let content = &self.panels[3];
+        let sound = &self.panels[4];
+        let network = &self.panels[5];
         let mut s = base.clone();
-        if let Some(l) = self.form.selected(ID_LANGUAGE).and_then(|i| self.languages.get(i)) {
+
+        if let Some(l) = g.selected(ID_LANGUAGE).and_then(|i| self.languages.get(i)) {
             s.language = l.code.clone();
         }
-        if let Some(name) = self.form.selected(ID_THEME).and_then(|i| self.theme_names.get(i)) {
+        if let Some(name) = g.selected(ID_THEME).and_then(|i| self.theme_names.get(i)) {
             s.theme_name = name.clone();
         }
-        s.ui_style = if self.form.selected(ID_UI_STYLE) == Some(1) { UI_STYLE_LEGACY.to_string() } else { UI_STYLE_NEW.to_string() };
-
-        let username = self.form.text_of(ID_USERNAME).unwrap_or_default();
-        if !username.trim().is_empty() {
-            s.default_username = username.trim().to_string();
+        if let Some(value) = g.selected(ID_FONT).and_then(|i| self.font_values.get(i)) {
+            s.ui_font = value.clone();
         }
-        if let Some(ram) = self.form.text_of(ID_RAM).and_then(|t| t.trim().parse::<i32>().ok()) {
+        s.ui_style = if g.selected(ID_UI_STYLE) == Some(1) { UI_STYLE_LEGACY.to_string() } else { UI_STYLE_NEW.to_string() };
+        let username = g.text_of(ID_USERNAME).unwrap_or_default();
+        s.default_username = if username.trim().is_empty() { "Player".to_string() } else { username.trim().to_string() };
+        s.show_splash = g.checked(ID_SPLASH).unwrap_or(s.show_splash);
+        s.confirm_delete = g.checked(ID_CONFIRM_DELETE).unwrap_or(s.confirm_delete);
+        s.keep_launcher_open = g.checked(ID_KEEP_OPEN).unwrap_or(s.keep_launcher_open);
+        s.check_updates_on_start = g.checked(ID_CHECK_UPDATES).unwrap_or(s.check_updates_on_start);
+
+        if let Some(ram) = game.text_of(ID_RAM).and_then(|t| t.trim().parse::<i32>().ok()) {
             s.default_ram_mb = ram.clamp(MIN_RAM_MB, MAX_RAM_MB);
         }
-        s.curse_forge_api_key = self.form.text_of(ID_CF_KEY).unwrap_or_default().trim().to_string();
+        s.use_optimized_flags = game.checked(ID_OPT_FLAGS).unwrap_or(s.use_optimized_flags);
+        s.global_jvm_args = game.text_of(ID_JVM_ARGS).unwrap_or_default().trim().to_string();
+        s.backup_worlds_enabled = game.checked(ID_BACKUP).unwrap_or(s.backup_worlds_enabled);
 
-        let check = |id: &str, current: bool| self.form.checked(id).unwrap_or(current);
-        s.show_splash = check(ID_SPLASH, s.show_splash);
-        s.click_sound_enabled = check(ID_CLICK, s.click_sound_enabled);
-        s.confirm_delete = check(ID_CONFIRM_DELETE, s.confirm_delete);
-        s.keep_launcher_open = check(ID_KEEP_OPEN, s.keep_launcher_open);
-        s.check_updates_on_start = check(ID_CHECK_UPDATES, s.check_updates_on_start);
-        s
+        s.default_content_source = if content.selected(ID_SOURCE) == Some(1) { "curseforge".to_string() } else { "modrinth".to_string() };
+        s.curse_forge_api_key = content.text_of(ID_CF_KEY).unwrap_or_default().trim().to_string();
+        s.use_windows_file_manager = content.checked(ID_WIN_FILES).unwrap_or(s.use_windows_file_manager);
+        s.click_sound_enabled = sound.checked(ID_CLICK).unwrap_or(s.click_sound_enabled);
+
+        // Proxy: "host:puerto" (vacío = sin proxy).
+        let proxy = network.text_of(ID_PROXY).unwrap_or_default();
+        let proxy = proxy.trim();
+        if proxy.is_empty() {
+            s.proxy_host = String::new();
+            s.proxy_port = 0;
+        } else {
+            match proxy.rfind(':').filter(|&cut| cut > 0).and_then(|cut| proxy[cut + 1..].parse::<i32>().ok().filter(|p| (1..=65535).contains(p)).map(|p| (cut, p))) {
+                Some((cut, port)) => {
+                    s.proxy_host = proxy[..cut].trim().to_string();
+                    s.proxy_port = port;
+                }
+                None if strict => return Err(self.proxy_invalid.clone()),
+                None => {}
+            }
+        }
+        Ok(s)
+    }
+
+    /// Los ajustes que quedaron en la pantalla, sobre una copia de `base` (todo lo que esta pantalla no muestra se conserva). Si el proxy
+    /// está mal escrito, avisa con el texto del error y lleva a la sección "Red y datos".
+    pub fn collect(&mut self, base: &AppSettings) -> Result<AppSettings, String> {
+        let result = self.collect_inner(base, true);
+        if result.is_err() {
+            self.select_section(SECTION_NETWORK);
+        }
+        result
+    }
+
+    /// Lo mismo, pero sin validar nada (un proxy mal escrito queda como estaba): sirve para rearmar la pantalla en otro idioma sin perder lo
+    /// que se venía cambiando.
+    pub fn snapshot(&self, base: &AppSettings) -> AppSettings {
+        self.collect_inner(base, false).unwrap_or_else(|_| base.clone())
+    }
+
+    // ───────── Zona que cambió ─────────
+
+    pub fn has_damage(&self) -> bool {
+        self.base.has_damage() || self.panels[self.section].has_damage()
+    }
+
+    pub fn take_damage(&mut self) -> Option<Rect> {
+        match (self.base.take_damage(), self.panels[self.section].take_damage()) {
+            (Some(a), Some(b)) => Some(union(a, b)),
+            (a, b) => a.or(b),
+        }
+    }
+
+    pub fn mark_all(&mut self) {
+        self.base.mark_all(window_rect());
+    }
+
+    pub fn has_open_list(&self) -> bool {
+        self.panels[self.section].has_open_list()
+    }
+
+    pub fn wants_blink(&self) -> bool {
+        self.panels[self.section].wants_blink()
+    }
+
+    pub fn tick_caret(&mut self) -> bool {
+        self.panels[self.section].tick_caret()
+    }
+
+    pub fn wants_text_cursor(&self, x: f32, y: f32) -> bool {
+        self.panels[self.section].wants_text_cursor(x, y)
+    }
+
+    // ───────── Eventos ─────────
+
+    fn convert(&mut self, events: Vec<FormEvent>) -> Vec<SettingsEvent> {
+        let mut out = Vec::new();
+        for event in events {
+            match event {
+                FormEvent::Activated(id) => match id.as_str() {
+                    ID_SAVE => out.push(SettingsEvent::Save),
+                    ID_CANCEL => out.push(SettingsEvent::Close),
+                    ID_OPEN_DATA => out.push(SettingsEvent::OpenDataFolder),
+                    ID_CLEAR_CACHE => {
+                        cache::clear(&self.paths.cache_dir());
+                        self.refresh_cache_text();
+                    }
+                    _ => {}
+                },
+                FormEvent::Changed(id) => match id.as_str() {
+                    ID_THEME => out.push(SettingsEvent::ThemeChanged),
+                    ID_LANGUAGE => out.push(SettingsEvent::LanguageChanged),
+                    _ => {}
+                },
+            }
+        }
+        out
+    }
+
+    pub fn mouse_move(&mut self, ctx: &mut TextCtx, x: f32, y: f32) {
+        if self.title.mouse_move(x, y) {
+            let r = self.title.rect();
+            self.base.mark(r);
+        }
+        let mut dirty: Vec<Rect> = Vec::new();
+        for link in self.links.iter_mut().filter(|l| l.section == self.section) {
+            let hovered = link.rect.contains(x, y);
+            if hovered != link.hovered {
+                link.hovered = hovered;
+                dirty.push(link.rect);
+            }
+        }
+        for r in dirty {
+            self.base.mark(r);
+        }
+        self.panels[self.section].mouse_move(ctx, x, y);
+        self.base.mouse_move(ctx, x, y);
+    }
+
+    pub fn mouse_leave(&mut self, ctx: &mut TextCtx) {
+        self.mouse_move(ctx, -1.0, -1.0);
+    }
+
+    pub fn mouse_down(&mut self, ctx: &mut TextCtx, x: f32, y: f32, mods: Modifiers, now_ms: u64) -> Vec<SettingsEvent> {
+        // La barra de título.
+        match self.title.mouse_down(x, y) {
+            TitleHit::None => {}
+            TitleHit::Drag => return vec![SettingsEvent::DragWindow],
+            _ => return Vec::new(),
+        }
+
+        // Una lista desplegable abierta se queda con el clic.
+        if self.panels[self.section].has_open_list() {
+            let events = self.panels[self.section].mouse_down(ctx, x, y, mods, now_ms);
+            return self.convert(events);
+        }
+
+        // La lista de secciones.
+        if let Some(row) = self.nav.row_at(x, y) {
+            self.select_section(row);
+            let r = self.nav.rect.inset(-2.0);
+            self.base.mark(r);
+            return Vec::new();
+        }
+
+        // Los enlaces.
+        if let Some(link) = self.links.iter().find(|l| l.section == self.section && l.rect.contains(x, y)) {
+            return vec![SettingsEvent::OpenUrl(link.url.clone())];
+        }
+
+        if panel_area().contains(x, y) {
+            let events = self.panels[self.section].mouse_down(ctx, x, y, mods, now_ms);
+            self.convert(events)
+        } else {
+            self.panels[self.section].blur(window_rect());
+            let events = self.base.mouse_down(ctx, x, y, mods, now_ms);
+            self.convert(events)
+        }
+    }
+
+    pub fn mouse_up(&mut self, x: f32, y: f32) -> Vec<SettingsEvent> {
+        match self.title.mouse_up(x, y) {
+            Some(TitleHit::Minimize) => return vec![SettingsEvent::Minimize],
+            // La "x" de la barra cierra Ajustes (sin guardar), como el botón Cerrar.
+            Some(TitleHit::Close) => return vec![SettingsEvent::Close],
+            _ => {}
+        }
+        let mut events = self.panels[self.section].mouse_up(x, y);
+        events.extend(self.base.mouse_up(x, y));
+        self.convert(events)
+    }
+
+    pub fn wheel(&mut self, x: f32, y: f32, lines: f32) -> bool {
+        if self.panels[self.section].has_open_list() {
+            self.panels[self.section].wheel(x, y, lines);
+            return self.panels[self.section].has_damage();
+        }
+        false
+    }
+
+    pub fn key(&mut self, ctx: &mut TextCtx, key: &Key, mods: Modifiers) -> Vec<SettingsEvent> {
+        let panel_busy = self.panels[self.section].has_open_list() || self.panels[self.section].focus_id().is_some();
+        if panel_busy {
+            let events = self.panels[self.section].key(ctx, key, mods);
+            return self.convert(events);
+        }
+        match key {
+            // Con nada elegido, las flechas recorren las secciones (como la lista del C#).
+            Key::Up => {
+                self.select_section(self.section.saturating_sub(1));
+                Vec::new()
+            }
+            Key::Down => {
+                self.select_section(self.section + 1);
+                Vec::new()
+            }
+            Key::Escape => vec![SettingsEvent::Close],
+            _ => {
+                let events = self.panels[self.section].key(ctx, key, mods);
+                self.convert(events)
+            }
+        }
+    }
+
+    // ───────── Dibujo ─────────
+
+    /// Dibuja la pantalla: fondo, lista de secciones, barra de título y la sección elegida. `region` = solo esa zona.
+    pub fn draw(&self, canvas: &mut Canvas, text: &mut TextEngine, fonts: UiFonts, region: Option<Rect>) {
+        let theme = self.base.theme.clone();
+        self.base.draw_with(canvas, text, fonts, region, |canvas, text| {
+            self.nav.draw(canvas, text, fonts, &theme);
+            self.title.draw(canvas, text, fonts, &theme);
+            if !self.message.is_empty() {
+                let scale = canvas.scale();
+                let shown = text.ellipsize(fonts.plain, &self.message, 12.0, scale, 420.0);
+                text.draw(canvas, fonts.plain, &shown, 12.0, 498.0 + TOP, 12.0, theme.accent);
+            }
+        });
+        // Las opciones de la sección, por encima de todo lo anterior (así sus listas desplegables tapan a Guardar y Cerrar).
+        self.panels[self.section].draw_with(canvas, text, fonts, region, |canvas, text| {
+            let scale = canvas.scale();
+            for link in self.links.iter().filter(|l| l.section == self.section) {
+                let shown = text.ellipsize(fonts.plain, &link.text, 12.0, scale, link.rect.w);
+                text.draw(canvas, fonts.plain, &shown, link.rect.x, link.rect.y, 12.0, theme.accent);
+                if link.hovered {
+                    let width = text.measure(fonts.plain, &shown, 12.0, scale);
+                    let y = link.rect.y + text.line_height(fonts.plain, 12.0, scale) + 1.0;
+                    canvas.stroke_line(link.rect.x, y, link.rect.x + width, y, 1.0, theme.accent);
+                }
+            }
+            if self.section == SECTION_NETWORK {
+                text.draw(canvas, fonts.plain, &self.cache_text, PANEL_X, 12.0 + TOP + 118.0, 13.0, theme.text);
+            }
+        });
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use velin_core::services::paths::Paths;
-    use velin_core::services::{language, settings, themes};
-    use velin_ui::{Key, MemoryClipboard, Modifiers, TextCtx, TextEngine, UiFonts};
+    use velin_core::services::themes;
+    use velin_ui::MemoryClipboard;
 
     fn assets() -> std::path::PathBuf {
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Velin/Assets")
     }
 
-    fn fixture() -> (Paths, Localization, Vec<LanguageInfo>, Vec<ThemeDefinition>) {
+    struct Fixture {
+        paths: Paths,
+        loc: Localization,
+        languages: Vec<LanguageInfo>,
+        themes: Vec<ThemeDefinition>,
+        text: TextEngine,
+        fonts: UiFonts,
+        clip: MemoryClipboard,
+    }
+
+    fn fixture() -> Fixture {
         // Un directorio base temporal (distinto en cada prueba, porque corren en paralelo) con los idiomas y temas reales del repo.
         static COUNTER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -166,129 +639,279 @@ mod tests {
         let loc = Localization::load(Some("es"), &paths.built_in_lang_dir(), &paths.user_lang_dir());
         let languages = language::available(&paths.built_in_lang_dir(), &paths.user_lang_dir());
         let theme_list = themes::load_all(&paths);
-        (paths, loc, languages, theme_list)
+        let mut text = TextEngine::new();
+        let id = text.add_font(std::fs::read(assets().join("MedievalSharp.ttf")).unwrap()).unwrap();
+        Fixture { paths, loc, languages, themes: theme_list, text, fonts: UiFonts { ui: id, plain: id }, clip: MemoryClipboard::default() }
     }
 
-    fn screen(settings: &AppSettings) -> (SettingsScreen, Paths) {
-        let (paths, loc, languages, theme_list) = fixture();
-        (SettingsScreen::new(settings, &loc, languages, &theme_list, UiTheme::default()), paths)
+    impl Fixture {
+        fn screen(&self, settings: &AppSettings) -> SettingsScreen {
+            SettingsScreen::new(settings, &self.loc, self.languages.clone(), &self.themes, UiTheme::default(), &self.paths)
+        }
+
+        fn ctx(&mut self) -> TextCtx<'_> {
+            TextCtx { text: &mut self.text, fonts: self.fonts, scale: 1.0, clipboard: &mut self.clip }
+        }
+
+        fn click(&mut self, s: &mut SettingsScreen, x: f32, y: f32) -> Vec<SettingsEvent> {
+            let mut events = s.mouse_down(&mut self.ctx(), x, y, Modifiers::NONE, 1000);
+            events.extend(s.mouse_up(x, y));
+            events
+        }
     }
 
-    #[test]
-    fn el_formulario_muestra_los_ajustes_actuales_y_los_devuelve_sin_cambios() {
+    /// Un `settings.json` con TODO distinto de los valores por defecto.
+    fn custom() -> AppSettings {
         let mut s = AppSettings::default();
         s.language = "en".into();
+        s.default_username = "Steve".into();
+        s.default_ram_mb = 6144;
+        s.theme_name = "Velin (medieval)".into();
         s.ui_style = "legacy".into();
-        s.theme_name = "Flash (arcade)".into();
-        s.default_username = "Brhenja".into();
-        s.default_ram_mb = 4096;
-        s.curse_forge_api_key = "abc123".into();
-        s.show_splash = false;
-        s.keep_launcher_open = true;
-
-        let (screen, _) = screen(&s);
-        assert_eq!(screen.form.text_of(ID_USERNAME).as_deref(), Some("Brhenja"));
-        assert_eq!(screen.form.text_of(ID_RAM).as_deref(), Some("4096"));
-        assert_eq!(screen.form.checked(ID_SPLASH), Some(false));
-        assert_eq!(screen.form.checked(ID_KEEP_OPEN), Some(true));
-        assert_eq!(screen.form.selected(ID_UI_STYLE), Some(1));
-        assert_eq!(screen.collect(&s), s);
-    }
-
-    #[test]
-    fn lo_que_la_pantalla_no_muestra_se_conserva() {
-        let mut s = AppSettings::default();
+        s.use_windows_file_manager = true;
         s.proxy_host = "proxy.local".into();
         s.proxy_port = 8080;
-        s.global_jvm_args = "-Xss2M".into();
-        s.default_account_id = "cuenta-1".into();
-        let (screen, _) = screen(&s);
-        let out = screen.collect(&s);
-        assert_eq!((out.proxy_host.as_str(), out.proxy_port, out.global_jvm_args.as_str(), out.default_account_id.as_str()), ("proxy.local", 8080, "-Xss2M", "cuenta-1"));
+        s.click_sound_enabled = false;
+        s.backup_worlds_enabled = true;
+        s.show_splash = false;
+        s.curse_forge_api_key = "clave".into();
+        s.keep_launcher_open = true;
+        s.use_optimized_flags = false;
+        s.global_jvm_args = "-Dfoo=bar".into();
+        s.default_content_source = "curseforge".into();
+        s.check_updates_on_start = false;
+        s.confirm_delete = false;
+        s.graal_vm_enabled = true; // lo que esta pantalla todavía no cambia se conserva
+        s.instance_sort = "playTime".into();
+        s.group_filter = "Survival".into();
+        s
     }
 
     #[test]
-    fn escribir_elegir_y_guardar_de_punta_a_punta() {
-        let base = AppSettings::default();
-        let (mut screen, paths) = screen(&base);
-        let (text, font) = {
-            let mut e = TextEngine::new();
-            let bytes = std::fs::read(assets().join("MedievalSharp.ttf")).unwrap();
-            let id = e.add_font(bytes).unwrap();
-            (e, id)
-        };
-        let mut text = text;
-        let mut clip = MemoryClipboard::default();
-        let fonts = UiFonts { ui: font, plain: font };
-        let mut ctx = TextCtx { text: &mut text, fonts, scale: 1.0, clipboard: &mut clip };
-
-        // Usuario: clic en la caja, seleccionar todo y escribir un nombre con acentos.
-        screen.form.mouse_down(&mut ctx, 300.0, 160.0 + TOP, Modifiers::NONE, 1000);
-        screen.form.mouse_up(300.0, 160.0 + TOP);
-        screen.form.key(&mut ctx, &Key::Char("a".into()), Modifiers::CTRL);
-        screen.form.key(&mut ctx, &Key::Char("Ñandú".into()), Modifiers::NONE);
-
-        // RAM: solo dígitos.
-        screen.form.set_focus_id(ID_RAM);
-        screen.form.key(&mut ctx, &Key::Char("a".into()), Modifiers::CTRL);
-        screen.form.key(&mut ctx, &Key::Char("4G096x".into()), Modifiers::NONE);
-
-        // Estilo: desplegable con el teclado (flecha abajo = Velin Legacy).
-        screen.form.set_focus_id(ID_UI_STYLE);
-        screen.form.key(&mut ctx, &Key::Down, Modifiers::NONE);
-
-        // Una casilla con la barra espaciadora.
-        screen.form.set_focus_id(ID_CLICK);
-        screen.form.key(&mut ctx, &Key::Char(" ".into()), Modifiers::NONE);
-
-        let result = screen.collect(&base);
-        assert_eq!(result.default_username, "Ñandú");
-        assert_eq!(result.default_ram_mb, 4096);
-        assert_eq!(result.ui_style, "legacy");
-        assert!(!result.click_sound_enabled);
-
-        // Se guarda en settings.json y se lee de vuelta igual (el mismo archivo que usa la versión en C#).
-        settings::save(&paths, &result).unwrap();
-        assert_eq!(settings::load(&paths), result);
+    fn sin_tocar_nada_se_guarda_exactamente_lo_mismo() {
+        let fx = fixture();
+        let base = custom();
+        let mut s = fx.screen(&base);
+        let saved = s.collect(&base).unwrap();
+        assert_eq!(saved, base);
+        // Con los valores por defecto también (el idioma y el tema existen en los archivos del repo).
+        let defaults = AppSettings::default();
+        let mut s = fx.screen(&defaults);
+        assert_eq!(s.collect(&defaults).unwrap(), defaults);
     }
 
     #[test]
-    fn la_ram_se_limita_y_un_texto_vacio_conserva_el_valor_anterior() {
-        let base = AppSettings::default();
-        let (mut screen, _) = screen(&base);
-        screen.form.set_text(ID_RAM, "1");
-        assert_eq!(screen.collect(&base).default_ram_mb, MIN_RAM_MB);
-        screen.form.set_text(ID_RAM, "999999");
-        assert_eq!(screen.collect(&base).default_ram_mb, MAX_RAM_MB);
-        screen.form.set_text(ID_RAM, "");
-        assert_eq!(screen.collect(&base).default_ram_mb, base.default_ram_mb);
-        screen.form.set_text(ID_USERNAME, "   ");
-        assert_eq!(screen.collect(&base).default_username, base.default_username);
+    fn la_ventana_de_ajustes_es_mas_alta_que_la_principal() {
+        assert_eq!(SETTINGS_HEIGHT, 574.0);
     }
 
     #[test]
-    fn el_idioma_y_el_tema_elegidos_se_guardan_por_su_codigo_y_nombre() {
-        let base = AppSettings::default();
-        let (mut screen, _) = screen(&base);
-        let idioma_antes = screen.collect(&base).language;
-        assert_eq!(idioma_antes, "es");
-        // Se elige el tema siguiente con el teclado.
-        screen.form.set_focus_id(ID_THEME);
-        let (mut text, font) = {
-            let mut e = TextEngine::new();
-            let id = e.add_font(std::fs::read(assets().join("MedievalSharp.ttf")).unwrap()).unwrap();
-            (e, id)
-        };
-        let mut clip = MemoryClipboard::default();
-        let mut ctx = TextCtx { text: &mut text, fonts: UiFonts { ui: font, plain: font }, scale: 1.0, clipboard: &mut clip };
-        screen.form.key(&mut ctx, &Key::Down, Modifiers::NONE);
-        let mut tema = screen.collect(&base).theme_name;
-        if tema == base.theme_name {
-            // Era el último de la lista: con la flecha de arriba sí cambia.
-            screen.form.key(&mut ctx, &Key::Up, Modifiers::NONE);
-            tema = screen.collect(&base).theme_name;
+    fn las_secciones_se_eligen_con_la_lista_y_cada_una_tiene_sus_controles() {
+        let mut fx = fixture();
+        let mut s = fx.screen(&custom());
+        assert_eq!(s.section(), 0);
+        // Segunda fila de la lista (cada fila mide 30).
+        fx.click(&mut s, 80.0, 12.0 + TOP + 30.0 + 10.0);
+        assert_eq!(s.section(), 1);
+        // En "Juego" el idioma (que es de General) ya no se puede tocar: ahí hay otro texto.
+        let events = fx.click(&mut s, PANEL_X + 100.0, 12.0 + TOP + 34.0);
+        assert!(events.is_empty());
+        assert!(!s.has_open_list());
+        // Las flechas recorren las secciones cuando nada tiene el foco.
+        s.select_section(0);
+        assert!(s.key(&mut fx.ctx(), &Key::Down, Modifiers::NONE).is_empty());
+        assert_eq!(s.section(), 1);
+        s.key(&mut fx.ctx(), &Key::Up, Modifiers::NONE);
+        s.key(&mut fx.ctx(), &Key::Up, Modifiers::NONE);
+        assert_eq!(s.section(), 0);
+        s.select_section(99);
+        assert_eq!(s.section(), 6, "no se pasa de la última");
+    }
+
+    #[test]
+    fn guardar_cerrar_y_escape() {
+        let mut fx = fixture();
+        let mut s = fx.screen(&custom());
+        assert_eq!(fx.click(&mut s, 490.0, 492.0 + TOP + 16.0), vec![SettingsEvent::Save]);
+        assert_eq!(fx.click(&mut s, 600.0, 492.0 + TOP + 16.0), vec![SettingsEvent::Close]);
+        assert_eq!(s.key(&mut fx.ctx(), &Key::Escape, Modifiers::NONE), vec![SettingsEvent::Close]);
+        // La "x" de la barra de título también cierra Ajustes, y minimizar avisa.
+        assert_eq!(fx.click(&mut s, 640.0, 10.0), vec![SettingsEvent::Close]);
+        assert_eq!(fx.click(&mut s, 600.0, 10.0), vec![SettingsEvent::Minimize]);
+        assert_eq!(s.mouse_down(&mut fx.ctx(), 200.0, 10.0, Modifiers::NONE, 0), vec![SettingsEvent::DragWindow]);
+    }
+
+    #[test]
+    fn elegir_tema_o_idioma_avisa_en_el_acto() {
+        let mut fx = fixture();
+        let mut s = fx.screen(&AppSettings::default());
+        assert!(fx.themes.len() > 1 && fx.languages.len() > 1);
+        // Se abre el desplegable del tema (x = 176.., y = 12 + 80) y se elige la segunda opción.
+        let drop = px(0.0, 80.0, 220.0, 24.0);
+        let mut events = fx.click(&mut s, drop.x + 20.0, drop.y + 12.0);
+        assert!(s.has_open_list());
+        let popup = s.panels[0].dropdown_mut(ID_THEME).unwrap().popup_rect();
+        events.extend(fx.click(&mut s, popup.x + 20.0, popup.y + 28.0 * 1.5));
+        assert!(events.contains(&SettingsEvent::ThemeChanged), "{events:?}");
+        assert_eq!(s.selected_theme_name().as_deref(), Some(fx.themes[1].name.as_str()));
+
+        let drop = px(0.0, 22.0, 260.0, 24.0);
+        let mut events = fx.click(&mut s, drop.x + 20.0, drop.y + 12.0);
+        let popup = s.panels[0].dropdown_mut(ID_LANGUAGE).unwrap().popup_rect();
+        events.extend(fx.click(&mut s, popup.x + 20.0, popup.y + 28.0 * 1.5));
+        assert!(events.contains(&SettingsEvent::LanguageChanged), "{events:?}");
+        assert_eq!(s.selected_language().as_deref(), Some(fx.languages[1].code.as_str()));
+    }
+
+    #[test]
+    fn la_vista_previa_del_tema_cambia_los_colores_de_todas_las_secciones() {
+        let mut fx = fixture();
+        let mut s = fx.screen(&AppSettings::default());
+        let mut other = UiTheme::default();
+        other.bg = velin_ui::Color::rgb(1, 2, 3);
+        other.title_bar_bg = velin_ui::Color::rgb(9, 8, 7);
+        s.set_theme(other.clone());
+        assert_eq!(s.base.theme.bg, other.bg);
+        assert!(s.panels.iter().all(|p| p.theme.bg == other.bg));
+        let mut buffer = vec![0u32; 660 * 574];
+        {
+            let mut canvas = Canvas::new(&mut buffer, 660, 574, 1.0);
+            s.draw(&mut canvas, &mut fx.text, fx.fonts, None);
         }
-        assert_ne!(tema, base.theme_name);
-        assert!(!tema.is_empty());
+        assert_eq!(buffer[2 * 660 + 300], other.title_bar_bg.to_u32());
+    }
+
+    #[test]
+    fn escribir_en_las_cajas_de_texto_y_guardar() {
+        let mut fx = fixture();
+        let base = AppSettings::default();
+        let mut s = fx.screen(&base);
+        // Usuario: General, caja en (0, 220).
+        let user = px(0.0, 220.0, 200.0, 24.0);
+        fx.click(&mut s, user.x + 10.0, user.y + 12.0);
+        assert_eq!(s.panels[0].focus_id(), Some(ID_USERNAME));
+        s.panels[0].set_text(ID_USERNAME, "");
+        s.key(&mut fx.ctx(), &Key::Char("Alex".to_string()), Modifiers::NONE);
+        // RAM: sección Juego, solo dígitos.
+        s.select_section(1);
+        let ram = px(0.0, 22.0, 150.0, 24.0);
+        fx.click(&mut s, ram.x + 10.0, ram.y + 12.0);
+        s.panels[1].set_text(ID_RAM, "");
+        s.key(&mut fx.ctx(), &Key::Char("12abc34".to_string()), Modifiers::NONE);
+        let saved = s.collect(&base).unwrap();
+        assert_eq!(saved.default_username, "Alex");
+        assert_eq!(saved.default_ram_mb, 1234);
+        // Un valor fuera de rango se limita.
+        s.panels[1].set_text(ID_RAM, "99999");
+        assert_eq!(s.collect(&base).unwrap().default_ram_mb, MAX_RAM_MB);
+        s.panels[1].set_text(ID_RAM, "10");
+        assert_eq!(s.collect(&base).unwrap().default_ram_mb, MIN_RAM_MB);
+        // Un usuario vacío vuelve a "Player"; una RAM vacía conserva la de antes.
+        s.panels[0].set_text(ID_USERNAME, "  ");
+        s.panels[1].set_text(ID_RAM, "");
+        let saved = s.collect(&base).unwrap();
+        assert_eq!((saved.default_username.as_str(), saved.default_ram_mb), ("Player", base.default_ram_mb));
+    }
+
+    #[test]
+    fn el_proxy_se_valida_y_lleva_a_su_seccion() {
+        let mut fx = fixture();
+        let base = AppSettings::default();
+        let mut s = fx.screen(&base);
+        s.panels[SECTION_NETWORK].set_text(ID_PROXY, "proxy.local:8080");
+        let ok = s.collect(&base).unwrap();
+        assert_eq!((ok.proxy_host.as_str(), ok.proxy_port), ("proxy.local", 8080));
+        assert_eq!(s.section(), 0, "si está bien no se mueve de sección");
+        for malo in ["sin-puerto", ":8080", "host:abc", "host:0", "host:70000"] {
+            s.select_section(0);
+            s.panels[SECTION_NETWORK].set_text(ID_PROXY, malo);
+            let error = s.collect(&base).unwrap_err();
+            assert!(error.contains("proxy") || error.contains("Proxy"), "{malo}: {error}");
+            assert_eq!(s.section(), SECTION_NETWORK, "{malo}");
+            // `snapshot` no valida: deja el proxy como estaba.
+            assert_eq!(s.snapshot(&base).proxy_host, "");
+        }
+        s.panels[SECTION_NETWORK].set_text(ID_PROXY, "");
+        let sin = s.collect(&custom()).unwrap();
+        assert_eq!((sin.proxy_host.as_str(), sin.proxy_port), ("", 0));
+    }
+
+    #[test]
+    fn los_botones_de_red_abren_la_carpeta_y_vacian_la_cache() {
+        let mut fx = fixture();
+        let mut s = fx.screen(&AppSettings::default());
+        s.select_section(SECTION_NETWORK);
+        std::fs::create_dir_all(fx.paths.cache_dir()).unwrap();
+        std::fs::write(fx.paths.cache_dir().join("a.png"), vec![0u8; 2_000_000]).unwrap();
+        s.refresh_cache_text();
+        assert!(s.cache_text.contains("1.9"), "{}", s.cache_text);
+
+        let open = px(0.0, 70.0, 220.0, 30.0);
+        assert_eq!(fx.click(&mut s, open.x + 10.0, open.y + 15.0), vec![SettingsEvent::OpenDataFolder]);
+        let clear = px(0.0, 144.0, 220.0, 30.0);
+        assert!(fx.click(&mut s, clear.x + 10.0, clear.y + 15.0).is_empty());
+        assert!(!fx.paths.cache_dir().join("a.png").exists());
+        assert!(s.cache_text.contains("0.0"), "{}", s.cache_text);
+    }
+
+    #[test]
+    fn los_enlaces_se_abren_y_el_java_opcional_esta_apagado() {
+        let mut fx = fixture();
+        let mut s = fx.screen(&AppSettings::default());
+        s.select_section(SECTION_ABOUT);
+        let link = px(0.0, 62.0, 456.0, 20.0);
+        assert_eq!(fx.click(&mut s, link.x + 20.0, link.y + 8.0), vec![SettingsEvent::OpenUrl(app_info::REPO_URL.to_string())]);
+        // El botón de buscar actualizaciones todavía no anda (no hay servicio de actualización en la 2.0).
+        let update = px(0.0, 96.0, 220.0, 30.0);
+        assert!(fx.click(&mut s, update.x + 10.0, update.y + 15.0).is_empty());
+        // Contenido: el enlace de CurseForge.
+        s.select_section(3);
+        let cf = px(0.0, 112.0, 456.0, 18.0);
+        assert_eq!(fx.click(&mut s, cf.x + 10.0, cf.y + 8.0), vec![SettingsEvent::OpenUrl("https://console.curseforge.com/".to_string())]);
+        // Java: los botones de descargar están apagados.
+        s.select_section(2);
+        let graal = px(196.0, 102.0, 120.0, 28.0);
+        assert!(fx.click(&mut s, graal.x + 10.0, graal.y + 10.0).is_empty());
+    }
+
+    #[test]
+    fn se_dibujan_todas_las_secciones_y_el_parcial_es_igual_al_completo() {
+        let mut fx = fixture();
+        let mut s = fx.screen(&custom());
+        s.select_section(SECTION_NETWORK);
+        for section in 0..SECTION_KEYS.len() {
+            s.select_section(section);
+            for scale in [1.0f32, 1.5] {
+                let (w, h) = ((WINDOW_WIDTH * scale) as usize, (SETTINGS_HEIGHT * scale) as usize);
+                let mut full = vec![0u32; w * h];
+                {
+                    let mut c = Canvas::new(&mut full, w, h, scale);
+                    s.draw(&mut c, &mut fx.text, fx.fonts, None);
+                }
+                // Se parte del dibujo completo y se redibuja una zona: tiene que dar lo mismo.
+                let mut again = full.clone();
+                {
+                    let mut c = Canvas::new(&mut again, w, h, scale);
+                    s.draw(&mut c, &mut fx.text, fx.fonts, Some(Rect::new(170.0, 40.0, 480.0, 200.0)));
+                }
+                assert!(again == full, "sección {section}, escala {scale}");
+            }
+        }
+    }
+
+    #[test]
+    fn la_fuente_guardada_por_el_c_sharp_se_conserva() {
+        let mut fx = fixture();
+        let mut base = AppSettings::default();
+        base.ui_font = "Segoe UI".into();
+        let mut s = fx.screen(&base);
+        assert_eq!(s.collect(&base).unwrap().ui_font, "Segoe UI");
+        base.ui_font = font_choices::MEDIEVAL.into();
+        let mut s = fx.screen(&base);
+        assert_eq!(s.collect(&base).unwrap().ui_font, font_choices::MEDIEVAL);
+        // Sin fuente elegida, queda vacío.
+        base.ui_font = String::new();
+        let mut s = fx.screen(&base);
+        assert_eq!(s.collect(&base).unwrap().ui_font, "");
     }
 }

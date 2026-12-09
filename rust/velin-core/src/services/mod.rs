@@ -3,6 +3,7 @@ pub mod app_info;
 pub mod args;
 pub mod atomic_file;
 pub mod base64;
+pub mod cache;
 pub mod cancel;
 pub mod curseforge_api;
 pub mod custom_jar;

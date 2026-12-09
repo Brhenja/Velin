@@ -12,6 +12,12 @@ pub struct Label {
     pub text: String,
     /// true = más apagado (una ayuda).
     pub muted: bool,
+    /// Tamaño de la letra.
+    pub size: f32,
+    /// true = título: letra principal de Velin en "negrita".
+    pub bold: bool,
+    /// true = el texto baja a la línea siguiente cuando no entra en `rect.w` (se corta al llegar al alto de `rect`).
+    pub wrap: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -55,6 +61,8 @@ pub enum FormEvent {
 /// ventana de Velin solo tiene que decir qué controles tiene y dónde.
 pub struct Form {
     pub theme: UiTheme,
+    /// false = no pinta el fondo (para un formulario que va encima de otro, como el panel de una sección de Ajustes).
+    pub background: bool,
     labels: Vec<Label>,
     controls: Vec<(String, Control)>,
     focus: Option<usize>,
@@ -69,13 +77,25 @@ const DOUBLE_CLICK_MS: u64 = 450;
 
 impl Form {
     pub fn new(theme: UiTheme) -> Form {
-        Form { theme, labels: Vec::new(), controls: Vec::new(), focus: None, pressed_button: None, dragging_text: None, caret_on: true, damage: None, last_click: None }
+        Form { theme, background: true, labels: Vec::new(), controls: Vec::new(), focus: None, pressed_button: None, dragging_text: None, caret_on: true, damage: None, last_click: None }
     }
 
     // --- Armado ---
 
     pub fn add_label(&mut self, rect: Rect, text: &str, muted: bool) {
-        self.labels.push(Label { rect, text: text.to_string(), muted });
+        self.labels.push(Label { rect, text: text.to_string(), muted, size: if muted { 11.0 } else { 13.0 }, bold: false, wrap: false });
+    }
+
+    /// Un texto con todas sus opciones: tamaño, "negrita" (título) y ajuste de línea.
+    pub fn add_text(&mut self, rect: Rect, text: &str, size: f32, muted: bool, bold: bool, wrap: bool) {
+        self.labels.push(Label { rect, text: text.to_string(), muted, size, bold, wrap });
+    }
+
+    /// Le saca el foco al control que lo tenga (por ejemplo al cambiar de sección). `area` = la zona que hay que redibujar.
+    pub fn blur(&mut self, area: Rect) {
+        if self.focus.take().is_some() {
+            self.mark(area);
+        }
     }
 
     pub fn add(&mut self, id: &str, control: Control) {
@@ -467,14 +487,31 @@ impl Form {
             canvas.push_clip(r);
         }
         // El fondo: degradé diagonal del tema (igual que la versión en C#).
-        canvas.fill_window_gradient(self.theme.bg, self.theme.bg_light);
+        if self.background {
+            canvas.fill_window_gradient(self.theme.bg, self.theme.bg_light);
+        }
         between(canvas, text);
 
         let scale = canvas.scale();
         for label in &self.labels {
             let color = if label.muted { self.theme.text.mix(self.theme.bg, 0.45) } else { self.theme.text };
-            let shown = text.ellipsize(fonts.plain, &label.text, 13.0, scale, label.rect.w);
-            text.draw(canvas, fonts.plain, &shown, label.rect.x, label.rect.y, 13.0, color);
+            let font = if label.bold { fonts.ui } else { fonts.plain };
+            let lines: Vec<String> = if label.wrap {
+                wrap_text(text, font, &label.text, label.size, scale, label.rect.w)
+            } else {
+                vec![text.ellipsize(font, &label.text, label.size, scale, label.rect.w)]
+            };
+            let line_height = text.line_height(font, label.size, scale) + 2.0;
+            for (i, line) in lines.iter().enumerate() {
+                let y = label.rect.y + i as f32 * line_height;
+                if i > 0 && y + line_height * 0.6 > label.rect.bottom() {
+                    break;
+                }
+                text.draw(canvas, font, line, label.rect.x, y, label.size, color);
+                if label.bold {
+                    text.draw(canvas, font, line, label.rect.x + 0.6, y, label.size, color);
+                }
+            }
         }
 
         for (i, (_, control)) in self.controls.iter().enumerate() {
@@ -504,6 +541,25 @@ impl Form {
             canvas.pop_clip();
         }
     }
+}
+
+/// Parte un texto en líneas que entren en `width`, cortando entre palabras (las que no entran solas se acortan con "...").
+fn wrap_text(text: &mut TextEngine, font: crate::text::FontId, content: &str, size: f32, scale: f32, width: f32) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    let mut current = String::new();
+    for word in content.split_whitespace() {
+        let candidate = if current.is_empty() { word.to_string() } else { format!("{current} {word}") };
+        if current.is_empty() || text.measure(font, &candidate, size, scale) <= width {
+            current = candidate;
+        } else {
+            lines.push(std::mem::take(&mut current));
+            current = word.to_string();
+        }
+    }
+    if !current.is_empty() {
+        lines.push(current);
+    }
+    lines.into_iter().map(|l| text.ellipsize(font, &l, size, scale, width)).collect()
 }
 
 #[cfg(test)]

@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use proto_propio::screen::{Action, MainEvent, MainScreen, Texts, WINDOW_HEIGHT, WINDOW_WIDTH};
-use proto_propio::settings_screen::{SettingsScreen, ID_CANCEL, ID_SAVE, ID_THEME};
+use proto_propio::settings_screen::{SettingsEvent, SettingsScreen, SETTINGS_HEIGHT};
 use velin_core::models::{AppSettings, Instance, ThemeDefinition};
 use velin_core::services::account_manager::AccountManager;
 use velin_core::services::cancel::CancelToken;
@@ -19,7 +19,7 @@ use velin_core::services::microsoft_auth::MicrosoftAuth;
 use velin_core::services::minecraft_downloader::Reporter;
 use velin_core::services::paths::Paths;
 use velin_core::services::{font_choices, instance_view, instances, settings, themes, time_util};
-use velin_ui::{Canvas, Clipboard, Color, FormEvent, Key, Modifiers, RgbaImage, TextCtx, TextEngine, UiFonts, UiTheme};
+use velin_ui::{Canvas, Clipboard, Color, Key, Modifiers, RgbaImage, TextCtx, TextEngine, UiFonts, UiTheme};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::{ElementState, Ime, KeyEvent, MouseButton, MouseScrollDelta, StartCause, WindowEvent};
@@ -168,6 +168,18 @@ fn record_play_time(paths: &Paths, instance: &Instance, started_unix: i64, secon
         fresh.total_play_seconds += seconds as i64;
         let _ = fresh.save(paths);
     }
+}
+
+/// Abre una carpeta, un archivo o una dirección web con el programa del sistema que corresponda.
+fn open_target(target: &str) {
+    #[cfg(windows)]
+    let _ = std::process::Command::new("cmd").args(["/C", "start", "", target]).spawn();
+    #[cfg(target_os = "linux")]
+    let _ = std::process::Command::new("xdg-open").arg(target).spawn();
+    #[cfg(target_os = "macos")]
+    let _ = std::process::Command::new("open").arg(target).spawn();
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    let _ = target;
 }
 
 /// Abre una carpeta en el explorador de archivos del sistema.
@@ -345,7 +357,7 @@ impl App {
 
     fn has_damage(&self) -> bool {
         match &self.settings_screen {
-            Some(s) => s.form.has_damage(),
+            Some(s) => s.has_damage(),
             None => self.screen.has_damage(),
         }
     }
@@ -369,7 +381,7 @@ impl App {
         }
         let scale = window.scale_factor() as f32;
         let damage = match self.settings_screen.as_mut() {
-            Some(s) => s.form.take_damage(),
+            Some(s) => s.take_damage(),
             None => self.screen.take_damage(),
         };
         let mut buffer = match surface.buffer_mut() {
@@ -620,16 +632,28 @@ impl App {
 
     // ───────── Ajustes ─────────
 
-    fn open_settings(&mut self) {
-        let screen = SettingsScreen::new(&self.app_settings, &self.loc, self.languages.clone(), &self.themes, self.ui_theme.clone());
-        self.settings_screen = Some(screen);
+    /// Cambia el alto de la ventana (Ajustes es más alta que la ventana principal).
+    fn resize_window(&mut self, height: f32) {
+        if let Some(w) = &self.window {
+            let _ = w.request_inner_size(LogicalSize::new(WINDOW_WIDTH as f64, height as f64));
+        }
         self.force_full = true;
+    }
+
+    fn build_settings_screen(&self, settings: &AppSettings, loc: &Localization) -> SettingsScreen {
+        SettingsScreen::new(settings, loc, self.languages.clone(), &self.themes, self.ui_theme.clone(), &self.paths)
+    }
+
+    fn open_settings(&mut self) {
+        let screen = self.build_settings_screen(&self.app_settings.clone(), &self.loc);
+        self.settings_screen = Some(screen);
+        self.resize_window(SETTINGS_HEIGHT);
         self.request_redraw();
     }
 
     fn close_settings(&mut self) {
         self.settings_screen = None;
-        self.force_full = true;
+        self.resize_window(WINDOW_HEIGHT);
         if self.text_cursor {
             self.text_cursor = false;
             if let Some(w) = &self.window {
@@ -639,12 +663,28 @@ impl App {
         self.request_redraw();
     }
 
-    /// Reacciona a lo que pasó en el formulario de Ajustes.
-    fn handle_form_events(&mut self, events: Vec<FormEvent>) {
+    /// Reacciona a lo que pasó en la pantalla de Ajustes.
+    fn handle_settings_events(&mut self, events: Vec<SettingsEvent>) {
         for event in events {
-            // Elegir otro tema en Ajustes lo muestra en el acto (si no se guarda, al cerrar vuelve el de antes).
-            if let FormEvent::Changed(id) = &event {
-                if id == ID_THEME {
+            match event {
+                SettingsEvent::DragWindow => {
+                    if let Some(w) = &self.window {
+                        let _ = w.drag_window();
+                    }
+                }
+                SettingsEvent::Minimize => {
+                    if let Some(w) = &self.window {
+                        w.set_minimized(true);
+                    }
+                }
+                SettingsEvent::Close => {
+                    self.close_settings();
+                    return;
+                }
+                SettingsEvent::OpenUrl(url) => open_target(&url),
+                SettingsEvent::OpenDataFolder => open_target(&self.paths.data_dir().to_string_lossy()),
+                // Elegir otro tema lo muestra en el acto (si no se guarda, al cerrar vuelve el de antes).
+                SettingsEvent::ThemeChanged => {
                     let name = self.settings_screen.as_ref().and_then(|s| s.selected_theme_name());
                     if let Some(name) = name {
                         let preview = self.theme_named(&name);
@@ -653,55 +693,78 @@ impl App {
                         }
                     }
                 }
-            }
-            if let FormEvent::Activated(id) = event {
-                if id == ID_SAVE {
-                    let new_settings = match self.settings_screen.as_ref() {
-                        Some(s) => s.collect(&self.app_settings),
-                        None => return,
-                    };
-                    let saved = settings::save(&self.paths, &new_settings);
-                    let message = match saved {
-                        Ok(()) => {
-                            // Se aplica en el acto: idioma, tema y estilo de la ventana (nueva o legacy).
-                            self.app_settings = new_settings;
-                            self.loc = Localization::load(Some(&self.app_settings.language), &self.paths.built_in_lang_dir(), &self.paths.user_lang_dir());
-                            self.ui_theme = self.theme_named(&self.app_settings.theme_name.clone());
-                            self.settings_screen = None;
-                            self.rebuild_screen();
-                            self.loc.t("settings_saved")
-                        }
-                        Err(e) => format!("No se pudo guardar: {e}"),
-                    };
-                    self.close_settings();
-                    self.screen.set_status(message);
-                    self.request_redraw();
-                    return;
+                // Lo mismo con el idioma: la pantalla se arma de nuevo en el idioma elegido, con todo lo que ya se había cambiado.
+                SettingsEvent::LanguageChanged => {
+                    let Some(old) = self.settings_screen.as_ref() else { return };
+                    let Some(code) = old.selected_language() else { return };
+                    let snapshot = old.snapshot(&self.app_settings);
+                    let section = old.section();
+                    let theme = old.selected_theme_name().map(|n| self.theme_named(&n));
+                    let loc = Localization::load(Some(&code), &self.paths.built_in_lang_dir(), &self.paths.user_lang_dir());
+                    let mut screen = self.build_settings_screen(&snapshot, &loc);
+                    if let Some(theme) = theme {
+                        screen.set_theme(theme);
+                    }
+                    screen.select_section(section);
+                    screen.mark_all();
+                    self.settings_screen = Some(screen);
+                    self.force_full = true;
                 }
-                if id == ID_CANCEL {
-                    self.close_settings();
-                    return;
-                }
+                SettingsEvent::Save => self.save_settings(),
             }
         }
+    }
+
+    /// Guarda los ajustes y los aplica en el acto: idioma, tema y estilo de la ventana (nueva o legacy), sin reiniciar.
+    fn save_settings(&mut self) {
+        let base = self.app_settings.clone();
+        let collected = match self.settings_screen.as_mut() {
+            Some(s) => s.collect(&base),
+            None => return,
+        };
+        let new_settings = match collected {
+            Ok(s) => s,
+            Err(message) => {
+                // Algo está mal escrito (por ejemplo el proxy): se queda en Ajustes y lo dice.
+                if let Some(s) = self.settings_screen.as_mut() {
+                    s.set_message(&message);
+                }
+                return;
+            }
+        };
+        let saved = settings::save(&self.paths, &new_settings);
+        let message = match saved {
+            Ok(()) => {
+                self.app_settings = new_settings;
+                self.loc = Localization::load(Some(&self.app_settings.language), &self.paths.built_in_lang_dir(), &self.paths.user_lang_dir());
+                self.ui_theme = self.theme_named(&self.app_settings.theme_name.clone());
+                self.settings_screen = None;
+                self.resize_window(WINDOW_HEIGHT);
+                self.rebuild_screen();
+                self.loc.t("settings_saved")
+            }
+            Err(e) => {
+                if let Some(s) = self.settings_screen.as_mut() {
+                    s.set_message(&format!("No se pudo guardar: {e}"));
+                }
+                return;
+            }
+        };
+        self.close_settings();
+        self.screen.set_status(message);
+        self.request_redraw();
     }
 
     fn on_key(&mut self, key: Key) {
         let scale = self.scale();
         let mods = self.mods;
         if self.settings_screen.is_some() {
-            // Escape cierra la lista abierta y, si no hay ninguna, la ventana de Ajustes.
-            let open_list = self.settings_screen.as_ref().map(|s| s.form.has_open_list()).unwrap_or(false);
-            if key == Key::Escape && !open_list {
-                self.close_settings();
-                return;
-            }
             let events = {
                 let s = self.settings_screen.as_mut().expect("hay una pantalla de Ajustes");
                 let mut ctx = TextCtx { text: &mut self.text, fonts: self.fonts, scale, clipboard: &mut self.clipboard };
-                s.form.key(&mut ctx, &key, mods)
+                s.key(&mut ctx, &key, mods)
             };
-            self.handle_form_events(events);
+            self.handle_settings_events(events);
         } else {
             let events = {
                 let mut ctx = TextCtx { text: &mut self.text, fonts: self.fonts, scale, clipboard: &mut self.clipboard };
@@ -717,7 +780,7 @@ impl ApplicationHandler<UserEvent> for App {
     // Cuando pasa el tiempo programado: hace parpadear el cursor de una caja de texto o, si nadie toca nada, devuelve la memoria.
     fn new_events(&mut self, event_loop: &ActiveEventLoop, cause: StartCause) {
         if let StartCause::ResumeTimeReached { .. } = cause {
-            let blinking = self.settings_screen.as_mut().map(|s| s.form.tick_caret()).unwrap_or(false);
+            let blinking = self.settings_screen.as_mut().map(|s| s.tick_caret()).unwrap_or(false);
             if blinking {
                 self.request_redraw();
             } else {
@@ -785,7 +848,7 @@ impl ApplicationHandler<UserEvent> for App {
                 self.redraw();
                 // Después de dibujar: si hay una caja de texto con el foco, el cursor parpadea; si no, y nadie toca nada por
                 // 2 segundos, se recorta la memoria.
-                let blinking = self.settings_screen.as_ref().map(|s| s.form.wants_blink()).unwrap_or(false);
+                let blinking = self.settings_screen.as_ref().map(|s| s.wants_blink()).unwrap_or(false);
                 let delay = if blinking { BLINK } else { IDLE_TRIM };
                 event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now() + delay));
             }
@@ -812,16 +875,12 @@ impl ApplicationHandler<UserEvent> for App {
                 let (x, y) = self.mouse;
                 let scale = self.scale();
                 if let Some(s) = self.settings_screen.as_mut() {
-                    if s.title.mouse_move(x, y) {
-                        let rect = s.title.rect();
-                        s.form.mark(rect);
-                    }
                     {
                         let mut ctx = TextCtx { text: &mut self.text, fonts: self.fonts, scale, clipboard: &mut self.clipboard };
-                        s.form.mouse_move(&mut ctx, x, y);
+                        s.mouse_move(&mut ctx, x, y);
                     }
                     // El cursor del mouse cambia a una "I" sobre las cajas de texto.
-                    let want_text = s.form.wants_text_cursor(x, y);
+                    let want_text = s.wants_text_cursor(x, y);
                     if want_text != self.text_cursor {
                         self.text_cursor = want_text;
                         if let Some(w) = &self.window {
@@ -840,10 +899,8 @@ impl ApplicationHandler<UserEvent> for App {
             WindowEvent::CursorLeft { .. } => {
                 let scale = self.scale();
                 if let Some(s) = self.settings_screen.as_mut() {
-                    if s.title.mouse_leave() {
-                        let rect = s.title.rect();
-                        s.form.mark(rect);
-                    }
+                    let mut ctx = TextCtx { text: &mut self.text, fonts: self.fonts, scale, clipboard: &mut self.clipboard };
+                    s.mouse_leave(&mut ctx);
                 } else {
                     let mut ctx = TextCtx { text: &mut self.text, fonts: self.fonts, scale, clipboard: &mut self.clipboard };
                     self.screen.mouse_leave(&mut ctx);
@@ -856,51 +913,17 @@ impl ApplicationHandler<UserEvent> for App {
                 let now = self.now_ms();
                 let mods = self.mods;
                 if self.settings_screen.is_some() {
-                    let mut drag = false;
-                    let mut minimize = false;
-                    let mut close = false;
                     let events = {
                         let s = self.settings_screen.as_mut().expect("hay una pantalla de Ajustes");
                         match state {
                             ElementState::Pressed => {
-                                let hit = s.title.mouse_down(x, y);
-                                if hit != velin_ui::TitleHit::None {
-                                    drag = hit == velin_ui::TitleHit::Drag;
-                                    Vec::new()
-                                } else {
-                                    let mut ctx = TextCtx { text: &mut self.text, fonts: self.fonts, scale, clipboard: &mut self.clipboard };
-                                    s.form.mouse_down(&mut ctx, x, y, mods, now)
-                                }
+                                let mut ctx = TextCtx { text: &mut self.text, fonts: self.fonts, scale, clipboard: &mut self.clipboard };
+                                s.mouse_down(&mut ctx, x, y, mods, now)
                             }
-                            ElementState::Released => match s.title.mouse_up(x, y) {
-                                Some(velin_ui::TitleHit::Minimize) => {
-                                    minimize = true;
-                                    Vec::new()
-                                }
-                                Some(velin_ui::TitleHit::Close) => {
-                                    close = true;
-                                    Vec::new()
-                                }
-                                _ => s.form.mouse_up(x, y),
-                            },
+                            ElementState::Released => s.mouse_up(x, y),
                         }
                     };
-                    if drag {
-                        if let Some(w) = &self.window {
-                            let _ = w.drag_window();
-                        }
-                    }
-                    if minimize {
-                        if let Some(w) = &self.window {
-                            w.set_minimized(true);
-                        }
-                    }
-                    if close {
-                        // La "x" de la ventana de Ajustes la cierra sin guardar (como Cancelar).
-                        self.close_settings();
-                        return;
-                    }
-                    self.handle_form_events(events);
+                    self.handle_settings_events(events);
                     self.redraw_if_damaged();
                 } else {
                     let events = match state {
@@ -926,7 +949,7 @@ impl ApplicationHandler<UserEvent> for App {
                 let (x, y) = self.mouse;
                 match self.settings_screen.as_mut() {
                     Some(s) => {
-                        s.form.wheel(x, y, lines);
+                        s.wheel(x, y, lines);
                         self.redraw_if_damaged();
                     }
                     None => {
