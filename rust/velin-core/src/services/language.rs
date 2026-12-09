@@ -32,6 +32,35 @@ pub fn cjk_font_names(code: &str) -> &'static [&'static str] {
     }
 }
 
+/// ¿La interfaz propia de Velin 2.0 puede escribir este idioma? Coreano, japonés y chino necesitan una fuente del sistema de varios MB
+/// (la que trae Velin no tiene esos caracteres); por ahora no están. El resto (latinos y cirílicos) sí.
+pub fn can_render(code: &str) -> bool {
+    cjk_font_names(code).is_empty()
+}
+
+/// Como `available`, pero sin los idiomas que la interfaz propia todavía no puede escribir (ver `can_render`).
+pub fn available_for_ui(built_in: &Path, user: &Path) -> Vec<LanguageInfo> {
+    available(built_in, user).into_iter().filter(|l| can_render(&l.code)).collect()
+}
+
+/// El idioma que realmente se usa: el pedido si está en la lista y se puede escribir; si no (por ejemplo un `settings.json` de la
+/// versión en C# con japonés), el que corresponde según el sistema.
+pub fn effective_code(wanted: &str, available_for_ui: &[LanguageInfo], culture_name: Option<&str>) -> String {
+    match available_for_ui.iter().find(|l| l.code.eq_ignore_ascii_case(wanted.trim())) {
+        Some(l) => l.code.clone(),
+        None => detect(culture_name, available_for_ui),
+    }
+}
+
+/// "es_AR.UTF-8" (el formato de `LANG` en Linux) -> "es-AR". `None` para "C", "POSIX" o vacío.
+pub fn culture_from_env(value: &str) -> Option<String> {
+    let base = value.trim().split(|c| c == '.' || c == '@').next().unwrap_or("");
+    if base.is_empty() || base.eq_ignore_ascii_case("c") || base.eq_ignore_ascii_case("posix") {
+        return None;
+    }
+    Some(base.replace('_', "-"))
+}
+
 /// Lista para el selector de idioma: español e inglés primero, después el resto por nombre.
 /// `built_in` = Assets\Lang (los que trae Velin) y `user` = data\lang (los del usuario: agregan idiomas o pisan textos).
 pub fn available(built_in: &Path, user: &Path) -> Vec<LanguageInfo> {
@@ -392,6 +421,54 @@ mod tests {
     }
 
     /// Los 13 idiomas reales del repo tienen las mismas claves, los mismos {n} y los mismos saltos de línea que es.json.
+    #[test]
+    fn la_lista_de_la_interfaz_propia_no_tiene_los_idiomas_que_no_puede_escribir() {
+        let built_in = repo_assets().join("Lang");
+        let todos = available(&built_in, &temp_dir("lang-vacio"));
+        let codigos = |lista: &[LanguageInfo]| lista.iter().map(|l| l.code.clone()).collect::<Vec<_>>();
+        let todos_codigos = codigos(&todos);
+        assert!(["ja", "ko", "zh-CN"].iter().all(|c| todos_codigos.iter().any(|t| t == c)), "{todos_codigos:?}");
+
+        let ui = available_for_ui(&built_in, &temp_dir("lang-vacio2"));
+        let ui_codigos = codigos(&ui);
+        for fuera in ["ja", "ko", "zh-CN"] {
+            assert!(!ui_codigos.iter().any(|c| c == fuera), "{fuera} no se puede escribir todavía");
+        }
+        for dentro in ["es", "en", "pt-BR", "de", "fr", "it", "pl", "tr", "ru", "uk"] {
+            assert!(ui_codigos.iter().any(|c| c == dentro), "{dentro}");
+        }
+        assert_eq!(ui.len(), todos.len() - 3);
+        // Español e inglés siguen primero.
+        assert_eq!(&ui_codigos[..2], &["es".to_string(), "en".to_string()]);
+
+        assert!(can_render("es") && can_render("ru") && can_render("pt-BR"));
+        assert!(!can_render("ja") && !can_render("ko") && !can_render("zh-CN") && !can_render("zh"));
+    }
+
+    #[test]
+    fn el_idioma_efectivo_cae_a_uno_que_se_puede_escribir() {
+        let ui = available_for_ui(&repo_assets().join("Lang"), &temp_dir("lang-vacio3"));
+        assert_eq!(effective_code("de", &ui, None), "de");
+        assert_eq!(effective_code(" DE ", &ui, None), "de");
+        // Un settings.json de la versión en C# con japonés: se usa el del sistema (acá, inglés) en vez de mostrar cuadraditos.
+        let fallback = effective_code("ja", &ui, Some("en-US"));
+        assert_eq!(fallback, "en");
+        assert_eq!(effective_code("ja", &ui, Some("es-AR")), "es");
+        assert!(can_render(&effective_code("ko", &ui, None)));
+        assert!(can_render(&effective_code("", &ui, None)));
+    }
+
+    #[test]
+    fn la_cultura_se_lee_del_formato_de_linux() {
+        assert_eq!(culture_from_env("es_AR.UTF-8").as_deref(), Some("es-AR"));
+        assert_eq!(culture_from_env("en_US").as_deref(), Some("en-US"));
+        assert_eq!(culture_from_env("pt_BR.UTF-8@euro").as_deref(), Some("pt-BR"));
+        assert_eq!(culture_from_env("de").as_deref(), Some("de"));
+        assert_eq!(culture_from_env("C"), None);
+        assert_eq!(culture_from_env("POSIX"), None);
+        assert_eq!(culture_from_env("  "), None);
+    }
+
     #[test]
     fn los_idiomas_reales_son_consistentes() {
         let dir = repo_assets().join("Lang");

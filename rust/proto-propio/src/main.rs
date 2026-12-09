@@ -161,6 +161,28 @@ enum UserEvent {
     Exited { code: i32, log: PathBuf },
 }
 
+/// El idioma del sistema (por ejemplo "es-AR"), para elegir uno cuando el de `settings.json` no se puede usar.
+#[cfg(windows)]
+fn system_culture() -> Option<String> {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetUserDefaultLocaleName(buffer: *mut u16, length: i32) -> i32;
+    }
+    let mut buffer = [0u16; 85];
+    // SAFETY: el búfer tiene el tamaño máximo de un nombre de configuración regional (LOCALE_NAME_MAX_LENGTH = 85).
+    let written = unsafe { GetUserDefaultLocaleName(buffer.as_mut_ptr(), buffer.len() as i32) };
+    if written <= 1 {
+        None
+    } else {
+        Some(String::from_utf16_lossy(&buffer[..(written - 1) as usize]))
+    }
+}
+
+#[cfg(not(windows))]
+fn system_culture() -> Option<String> {
+    ["LC_ALL", "LC_MESSAGES", "LANG"].iter().filter_map(|name| std::env::var(name).ok()).find_map(|value| language::culture_from_env(&value))
+}
+
 /// Suma lo jugado a la instancia (se lee de nuevo del disco para no pisar cambios hechos mientras tanto).
 fn record_play_time(paths: &Paths, instance: &Instance, started_unix: i64, seconds: u64) {
     if let Some(mut fresh) = Instance::load(&instance.instance_dir(paths)) {
@@ -236,8 +258,10 @@ impl App {
         let paths = Paths::from_env();
         let _ = paths.ensure_all();
         let app_settings = settings::load(&paths);
-        let loc = Localization::load(Some(&app_settings.language), &paths.built_in_lang_dir(), &paths.user_lang_dir());
-        let languages = language::available(&paths.built_in_lang_dir(), &paths.user_lang_dir());
+        // Los idiomas que la interfaz propia puede escribir (coreano, japonés y chino todavía no: necesitan una fuente del sistema).
+        let languages = language::available_for_ui(&paths.built_in_lang_dir(), &paths.user_lang_dir());
+        let language_code = language::effective_code(&app_settings.language, &languages, system_culture().as_deref());
+        let loc = Localization::load(Some(&language_code), &paths.built_in_lang_dir(), &paths.user_lang_dir());
         let theme_list = themes::load_all(&paths);
         let theme = themes::find_by_name(&paths, &app_settings.theme_name);
         let ui_theme = ui_theme(&theme);
@@ -736,7 +760,8 @@ impl App {
         let message = match saved {
             Ok(()) => {
                 self.app_settings = new_settings;
-                self.loc = Localization::load(Some(&self.app_settings.language), &self.paths.built_in_lang_dir(), &self.paths.user_lang_dir());
+                let code = language::effective_code(&self.app_settings.language, &self.languages, system_culture().as_deref());
+                self.loc = Localization::load(Some(&code), &self.paths.built_in_lang_dir(), &self.paths.user_lang_dir());
                 self.ui_theme = self.theme_named(&self.app_settings.theme_name.clone());
                 self.settings_screen = None;
                 self.resize_window(WINDOW_HEIGHT);
