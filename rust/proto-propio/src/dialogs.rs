@@ -666,7 +666,10 @@ mod tests {
         assert_eq!(env.click(&mut d, 250.0, 104.0 + TOP + 16.0), vec![DialogEvent::Confirmed("delete:X".to_string())]);
         assert_eq!(env.click(&mut d, 358.0, 104.0 + TOP + 16.0), vec![DialogEvent::Close]);
         assert_eq!(d.key(&mut env.ctx(), &Key::Escape, Modifiers::NONE), vec![DialogEvent::Close]);
-        assert_eq!(d.key(&mut env.ctx(), &Key::Enter, Modifiers::NONE), vec![DialogEvent::Confirmed("delete:X".to_string())]);
+        // Enter acepta (con el foco en Cancelar, en cambio, Enter aprieta Cancelar: el foco quedó ahí por el clic de arriba).
+        assert_eq!(d.key(&mut env.ctx(), &Key::Enter, Modifiers::NONE), vec![DialogEvent::Close]);
+        let mut fresh = DialogScreen::confirm(UiTheme::default(), "Velin", "¿Eliminar?", "Eliminar", "Cancelar", "delete:Y");
+        assert_eq!(fresh.key(&mut env.ctx(), &Key::Enter, Modifiers::NONE), vec![DialogEvent::Confirmed("delete:Y".to_string())]);
         // La barra de título: arrastrar, minimizar y la "x" (que cierra).
         assert_eq!(d.mouse_down(&mut env.ctx(), 100.0, 10.0, Modifiers::NONE, 0), vec![DialogEvent::DragWindow]);
         assert_eq!(env.click(&mut d, 400.0, 10.0), vec![DialogEvent::Close]);
