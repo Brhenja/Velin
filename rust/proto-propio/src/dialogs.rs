@@ -584,8 +584,17 @@ impl DialogScreen {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use velin_core::services::test_util::temp_dir;
     use velin_ui::{MemoryClipboard, UiTheme};
+
+    /// Una carpeta temporal distinta en cada llamada (las pruebas corren en paralelo).
+    fn temp_dir(tag: &str) -> std::path::PathBuf {
+        static COUNTER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let dir = std::env::temp_dir().join(format!("velin-dialogs-{}-{}-{}", std::process::id(), tag, n));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
 
     struct Env {
         paths: Paths,

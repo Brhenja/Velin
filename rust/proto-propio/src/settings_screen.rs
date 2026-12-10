@@ -815,7 +815,7 @@ mod tests {
 
     #[test]
     fn el_proxy_se_valida_y_lleva_a_su_seccion() {
-        let mut fx = fixture();
+        let fx = fixture();
         let base = AppSettings::default();
         let mut s = fx.screen(&base);
         s.panels[SECTION_NETWORK].set_text(ID_PROXY, "proxy.local:8080");
@@ -901,7 +901,7 @@ mod tests {
 
     #[test]
     fn la_fuente_guardada_por_el_c_sharp_se_conserva() {
-        let mut fx = fixture();
+        let fx = fixture();
         let mut base = AppSettings::default();
         base.ui_font = "Segoe UI".into();
         let mut s = fx.screen(&base);
