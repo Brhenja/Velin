@@ -143,6 +143,19 @@ impl Form {
         }
     }
 
+    /// Marca o desmarca una casilla (sin avisar con un evento: es para quien arma o cambia la pantalla).
+    pub fn set_checked(&mut self, id: &str, value: bool) {
+        let Some(index) = self.index_of(id) else { return };
+        let mut zone = None;
+        if let Control::Check(c) = &mut self.controls[index].1 {
+            c.checked = value;
+            zone = Some(c.rect);
+        }
+        if let Some(z) = zone {
+            self.mark(z);
+        }
+    }
+
     pub fn checked(&self, id: &str) -> Option<bool> {
         match self.controls.get(self.index_of(id)?) {
             Some((_, Control::Check(c))) => Some(c.checked),

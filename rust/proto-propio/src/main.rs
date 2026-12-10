@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use proto_propio::screen::{Action, MainEvent, MainScreen, Texts, WINDOW_HEIGHT, WINDOW_WIDTH};
+use proto_propio::dialogs::{DialogEvent, DialogScreen};
 use proto_propio::settings_screen::{SettingsEvent, SettingsScreen, SETTINGS_HEIGHT};
 use velin_core::models::{AppSettings, Instance, ThemeDefinition};
 use velin_core::services::account_manager::AccountManager;
@@ -16,7 +17,8 @@ use velin_core::services::game_launcher::Launcher;
 use velin_core::services::http::HttpClient;
 use velin_core::services::language::{self, LanguageInfo, Localization};
 use velin_core::services::microsoft_auth::MicrosoftAuth;
-use velin_core::services::minecraft_downloader::Reporter;
+use velin_core::services::loader_versions::LoaderVersionsApi;
+use velin_core::services::minecraft_downloader::{MinecraftDownloader, Reporter};
 use velin_core::services::paths::Paths;
 use velin_core::services::{font_choices, instance_view, instances, settings, themes, time_util};
 use velin_ui::{Canvas, Clipboard, Color, Key, Modifiers, RgbaImage, TextCtx, TextEngine, UiFonts, UiTheme};
@@ -159,6 +161,10 @@ enum UserEvent {
     Failed(String),
     /// El juego se cerró.
     Exited { code: i32, log: PathBuf },
+    /// Llegó la lista de versiones de Minecraft (id y tipo) para "Nueva instancia".
+    Manifest(Result<Vec<(String, String)>, String>),
+    /// Llegaron las versiones de un loader para una versión de Minecraft (vacía si no hay o falló).
+    LoaderVersions { mc: String, loader: String, versions: Vec<String> },
 }
 
 /// El idioma del sistema (por ejemplo "es-AR"), para elegir uno cuando el de `settings.json` no se puede usar.
@@ -230,6 +236,8 @@ struct App {
     ui_theme: UiTheme,
     screen: MainScreen,
     settings_screen: Option<SettingsScreen>,
+    /// Una ventanita encima de todo (Nueva instancia, confirmaciones).
+    dialog: Option<DialogScreen>,
     text: TextEngine,
     fonts: UiFonts,
     clipboard: SystemClipboard,
@@ -284,6 +292,7 @@ impl App {
             ui_theme,
             screen,
             settings_screen: None,
+            dialog: None,
             text,
             fonts,
             clipboard: SystemClipboard::default(),
@@ -380,6 +389,9 @@ impl App {
     }
 
     fn has_damage(&self) -> bool {
+        if let Some(d) = &self.dialog {
+            return d.has_damage();
+        }
         match &self.settings_screen {
             Some(s) => s.has_damage(),
             None => self.screen.has_damage(),
@@ -404,9 +416,10 @@ impl App {
             return;
         }
         let scale = window.scale_factor() as f32;
-        let damage = match self.settings_screen.as_mut() {
-            Some(s) => s.take_damage(),
-            None => self.screen.take_damage(),
+        let damage = match (self.dialog.as_mut(), self.settings_screen.as_mut()) {
+            (Some(d), _) => d.take_damage(),
+            (None, Some(s)) => s.take_damage(),
+            (None, None) => self.screen.take_damage(),
         };
         let mut buffer = match surface.buffer_mut() {
             Ok(b) => b,
@@ -419,9 +432,10 @@ impl App {
         {
             // Se dibuja directo en el búfer de la ventana: no hay ninguna copia extra de la imagen en memoria.
             let mut canvas = Canvas::new(&mut buffer, size.width as usize, size.height as usize, scale);
-            match self.settings_screen.as_ref() {
-                Some(s) => s.draw(&mut canvas, &mut self.text, self.fonts, region),
-                None => self.screen.draw(&mut canvas, &mut self.text, self.fonts, region),
+            match (self.dialog.as_ref(), self.settings_screen.as_ref()) {
+                (Some(d), _) => d.draw(&mut canvas, &mut self.text, self.fonts, region),
+                (None, Some(s)) => s.draw(&mut canvas, &mut self.text, self.fonts, region),
+                (None, None) => self.screen.draw(&mut canvas, &mut self.text, self.fonts, region),
             }
         }
         let damage_rect = region.and_then(|r| {
@@ -556,6 +570,14 @@ impl App {
 
     fn on_user_event(&mut self, event: UserEvent) {
         match event {
+            UserEvent::Manifest(result) => {
+                let events = self.dialog.as_mut().map(|d| d.set_manifest(result)).unwrap_or_default();
+                self.handle_dialog_events(events);
+            }
+            UserEvent::LoaderVersions { mc, loader, versions } => {
+                let events = self.dialog.as_mut().map(|d| d.set_loader_versions(&mc, &loader, versions)).unwrap_or_default();
+                self.handle_dialog_events(events);
+            }
             UserEvent::Message(text) => self.screen.set_status(text),
             UserEvent::Percent(value) => self.screen.set_progress(Some(value)),
             UserEvent::Warning(text) => self.screen.set_status(format!("¡Atención! {text}")),
@@ -629,6 +651,8 @@ impl App {
                     self.reload_instances(keep, Some(name));
                 }
                 MainEvent::Action(Action::Settings) => self.open_settings(),
+                MainEvent::Action(Action::Add) => self.open_new_instance(),
+                MainEvent::Action(Action::Remove) => self.ask_delete_instance(),
                 MainEvent::Action(Action::Cancel) => {
                     if let Some(cancel) = &self.cancel {
                         cancel.cancel();
@@ -644,7 +668,6 @@ impl App {
                 MainEvent::Action(action) => {
                     // Esto todavía no está en la 2.0: se dice claro en vez de no hacer nada.
                     let hint = match action {
-                        Action::Add => "Crear instancias desde la ventana todavía no está. Por ahora: velin-cli crear <nombre> <version-mc> [loader]",
                         Action::Accounts => "Las cuentas en pantalla todavía no están. Por ahora: velin-cli cuenta-microsoft o cuenta-offline <nombre>",
                         _ => "Esa parte todavía no está en Velin 2.0.",
                     };
@@ -657,9 +680,9 @@ impl App {
     // ───────── Ajustes ─────────
 
     /// Cambia el alto de la ventana (Ajustes es más alta que la ventana principal).
-    fn resize_window(&mut self, height: f32) {
+    fn resize_window(&mut self, width: f32, height: f32) {
         if let Some(w) = &self.window {
-            let _ = w.request_inner_size(LogicalSize::new(WINDOW_WIDTH as f64, height as f64));
+            let _ = w.request_inner_size(LogicalSize::new(width as f64, height as f64));
         }
         self.force_full = true;
     }
@@ -671,13 +694,13 @@ impl App {
     fn open_settings(&mut self) {
         let screen = self.build_settings_screen(&self.app_settings.clone(), &self.loc);
         self.settings_screen = Some(screen);
-        self.resize_window(SETTINGS_HEIGHT);
+        self.resize_window(WINDOW_WIDTH, SETTINGS_HEIGHT);
         self.request_redraw();
     }
 
     fn close_settings(&mut self) {
         self.settings_screen = None;
-        self.resize_window(WINDOW_HEIGHT);
+        self.resize_window(WINDOW_WIDTH, WINDOW_HEIGHT);
         if self.text_cursor {
             self.text_cursor = false;
             if let Some(w) = &self.window {
@@ -764,7 +787,7 @@ impl App {
                 self.loc = Localization::load(Some(&code), &self.paths.built_in_lang_dir(), &self.paths.user_lang_dir());
                 self.ui_theme = self.theme_named(&self.app_settings.theme_name.clone());
                 self.settings_screen = None;
-                self.resize_window(WINDOW_HEIGHT);
+                self.resize_window(WINDOW_WIDTH, WINDOW_HEIGHT);
                 self.rebuild_screen();
                 self.loc.t("settings_saved")
             }
@@ -780,10 +803,147 @@ impl App {
         self.request_redraw();
     }
 
+    // ───────── Ventanitas (Nueva instancia, confirmaciones) ─────────
+
+    fn open_dialog(&mut self, dialog: DialogScreen) {
+        let (w, h) = dialog.size();
+        self.dialog = Some(dialog);
+        self.resize_window(w, h);
+        self.request_redraw();
+    }
+
+    fn close_dialog(&mut self) {
+        if self.dialog.take().is_none() {
+            return;
+        }
+        // Se vuelve al tamaño de la pantalla que está debajo (Ajustes es más alta que la principal).
+        if self.settings_screen.is_some() {
+            self.resize_window(WINDOW_WIDTH, SETTINGS_HEIGHT);
+        } else {
+            self.resize_window(WINDOW_WIDTH, WINDOW_HEIGHT);
+        }
+        if self.text_cursor {
+            self.text_cursor = false;
+            if let Some(w) = &self.window {
+                w.set_cursor(CursorIcon::Default);
+            }
+        }
+        self.request_redraw();
+    }
+
+    fn open_new_instance(&mut self) {
+        let dialog = DialogScreen::new_instance(self.ui_theme.clone(), &self.loc, &self.paths, self.app_settings.default_ram_mb, &self.app_settings.default_username);
+        self.open_dialog(dialog);
+        // La lista de versiones sale de internet: se pide en otro hilo.
+        let proxy = Mutex::new(self.proxy.clone());
+        let client = HttpClient::from_settings(&self.app_settings);
+        let paths = self.paths.clone();
+        std::thread::spawn(move || {
+            let result = MinecraftDownloader::new(client, paths)
+                .get_manifest()
+                .map(|manifest| manifest.versions.iter().map(|v| (v.id.clone(), v.kind.clone())).collect::<Vec<_>>());
+            if let Ok(p) = proxy.lock() {
+                let _ = p.send_event(UserEvent::Manifest(result));
+            }
+        });
+    }
+
+    fn fetch_loader_versions(&self, mc: String, loader: String) {
+        let proxy = Mutex::new(self.proxy.clone());
+        let api = LoaderVersionsApi::new(HttpClient::from_settings(&self.app_settings));
+        std::thread::spawn(move || {
+            let result = match loader.as_str() {
+                "Fabric" => api.fabric(&mc),
+                "Quilt" => api.quilt(&mc),
+                "Forge" => api.forge(&mc),
+                _ => api.neoforge(&mc),
+            };
+            // Si falla se cuenta como "no hay versiones" (igual que la versión en C#).
+            let versions = result.unwrap_or_default();
+            if let Ok(p) = proxy.lock() {
+                let _ = p.send_event(UserEvent::LoaderVersions { mc, loader, versions });
+            }
+        });
+    }
+
+    /// Pregunta si se elimina la instancia elegida (o la elimina de una si la confirmación está apagada en Ajustes).
+    fn ask_delete_instance(&mut self) {
+        let Some(instance) = self.selected_instance().cloned() else {
+            return;
+        };
+        // Todavía no existe la copia de seguridad previa: si está activada, es más seguro no borrar.
+        if self.app_settings.backup_worlds_enabled {
+            self.screen.set_status("Las copias de seguridad antes de eliminar todavía no están en Velin 2.0: desactivalas en Ajustes para eliminar desde acá.");
+            return;
+        }
+        if !self.app_settings.confirm_delete {
+            self.delete_instance(&instance.name);
+            return;
+        }
+        let message = self.loc.tf("confirm_delete", &[instance.name.as_str()]);
+        let dialog = DialogScreen::confirm(self.ui_theme.clone(), "Velin", &message, &self.loc.t("ctx_delete"), &self.loc.t("btn_cancel"), &format!("delete:{}", instance.name));
+        self.open_dialog(dialog);
+    }
+
+    fn delete_instance(&mut self, name: &str) {
+        let Some(instance) = self.all_instances.iter().find(|i| i.name == name).cloned() else {
+            return;
+        };
+        match instances::delete(&self.paths, &instance) {
+            Ok(()) => {
+                self.reload_instances(None, None);
+                self.screen.set_status("");
+            }
+            Err(e) => self.screen.set_status(e),
+        }
+    }
+
+    fn handle_dialog_events(&mut self, events: Vec<DialogEvent>) {
+        for event in events {
+            match event {
+                DialogEvent::DragWindow => {
+                    if let Some(w) = &self.window {
+                        let _ = w.drag_window();
+                    }
+                }
+                DialogEvent::Minimize => {
+                    if let Some(w) = &self.window {
+                        w.set_minimized(true);
+                    }
+                }
+                DialogEvent::Close => {
+                    self.close_dialog();
+                    return;
+                }
+                DialogEvent::NeedLoaderVersions { mc, loader } => self.fetch_loader_versions(mc, loader),
+                DialogEvent::Created(name) => {
+                    self.close_dialog();
+                    self.reload_instances(Some(name), None);
+                    self.screen.set_status("");
+                    return;
+                }
+                DialogEvent::Confirmed(tag) => {
+                    self.close_dialog();
+                    if let Some(name) = tag.strip_prefix("delete:") {
+                        self.delete_instance(name);
+                    }
+                    return;
+                }
+            }
+        }
+    }
+
     fn on_key(&mut self, key: Key) {
         let scale = self.scale();
         let mods = self.mods;
-        if self.settings_screen.is_some() {
+        if self.dialog.is_some() {
+            let events = {
+                let d = self.dialog.as_mut().expect("hay una ventanita");
+                let mut ctx = TextCtx { text: &mut self.text, fonts: self.fonts, scale, clipboard: &mut self.clipboard };
+                d.key(&mut ctx, &key, mods)
+            };
+            self.handle_dialog_events(events);
+        } else if self.settings_screen.is_some() {
             let events = {
                 let s = self.settings_screen.as_mut().expect("hay una pantalla de Ajustes");
                 let mut ctx = TextCtx { text: &mut self.text, fonts: self.fonts, scale, clipboard: &mut self.clipboard };
@@ -805,7 +965,11 @@ impl ApplicationHandler<UserEvent> for App {
     // Cuando pasa el tiempo programado: hace parpadear el cursor de una caja de texto o, si nadie toca nada, devuelve la memoria.
     fn new_events(&mut self, event_loop: &ActiveEventLoop, cause: StartCause) {
         if let StartCause::ResumeTimeReached { .. } = cause {
-            let blinking = self.settings_screen.as_mut().map(|s| s.tick_caret()).unwrap_or(false);
+            let blinking = match (self.dialog.as_mut(), self.settings_screen.as_mut()) {
+                (Some(d), _) => d.tick_caret(),
+                (None, Some(s)) => s.tick_caret(),
+                _ => false,
+            };
             if blinking {
                 self.request_redraw();
             } else {
@@ -873,7 +1037,11 @@ impl ApplicationHandler<UserEvent> for App {
                 self.redraw();
                 // Después de dibujar: si hay una caja de texto con el foco, el cursor parpadea; si no, y nadie toca nada por
                 // 2 segundos, se recorta la memoria.
-                let blinking = self.settings_screen.as_ref().map(|s| s.wants_blink()).unwrap_or(false);
+                let blinking = match (self.dialog.as_ref(), self.settings_screen.as_ref()) {
+                    (Some(d), _) => d.wants_blink(),
+                    (None, Some(s)) => s.wants_blink(),
+                    _ => false,
+                };
                 let delay = if blinking { BLINK } else { IDLE_TRIM };
                 event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now() + delay));
             }
@@ -899,7 +1067,19 @@ impl ApplicationHandler<UserEvent> for App {
                 self.mouse = self.to_logical(position.x, position.y);
                 let (x, y) = self.mouse;
                 let scale = self.scale();
-                if let Some(s) = self.settings_screen.as_mut() {
+                if let Some(d) = self.dialog.as_mut() {
+                    {
+                        let mut ctx = TextCtx { text: &mut self.text, fonts: self.fonts, scale, clipboard: &mut self.clipboard };
+                        d.mouse_move(&mut ctx, x, y);
+                    }
+                    let want_text = d.wants_text_cursor(x, y);
+                    if want_text != self.text_cursor {
+                        self.text_cursor = want_text;
+                        if let Some(w) = &self.window {
+                            w.set_cursor(if want_text { CursorIcon::Text } else { CursorIcon::Default });
+                        }
+                    }
+                } else if let Some(s) = self.settings_screen.as_mut() {
                     {
                         let mut ctx = TextCtx { text: &mut self.text, fonts: self.fonts, scale, clipboard: &mut self.clipboard };
                         s.mouse_move(&mut ctx, x, y);
@@ -923,7 +1103,10 @@ impl ApplicationHandler<UserEvent> for App {
             }
             WindowEvent::CursorLeft { .. } => {
                 let scale = self.scale();
-                if let Some(s) = self.settings_screen.as_mut() {
+                if let Some(d) = self.dialog.as_mut() {
+                    let mut ctx = TextCtx { text: &mut self.text, fonts: self.fonts, scale, clipboard: &mut self.clipboard };
+                    d.mouse_leave(&mut ctx);
+                } else if let Some(s) = self.settings_screen.as_mut() {
                     let mut ctx = TextCtx { text: &mut self.text, fonts: self.fonts, scale, clipboard: &mut self.clipboard };
                     s.mouse_leave(&mut ctx);
                 } else {
@@ -937,7 +1120,20 @@ impl ApplicationHandler<UserEvent> for App {
                 let scale = self.scale();
                 let now = self.now_ms();
                 let mods = self.mods;
-                if self.settings_screen.is_some() {
+                if self.dialog.is_some() {
+                    let events = {
+                        let d = self.dialog.as_mut().expect("hay una ventanita");
+                        match state {
+                            ElementState::Pressed => {
+                                let mut ctx = TextCtx { text: &mut self.text, fonts: self.fonts, scale, clipboard: &mut self.clipboard };
+                                d.mouse_down(&mut ctx, x, y, mods, now)
+                            }
+                            ElementState::Released => d.mouse_up(x, y),
+                        }
+                    };
+                    self.handle_dialog_events(events);
+                    self.redraw_if_damaged();
+                } else if self.settings_screen.is_some() {
                     let events = {
                         let s = self.settings_screen.as_mut().expect("hay una pantalla de Ajustes");
                         match state {
@@ -972,12 +1168,16 @@ impl ApplicationHandler<UserEvent> for App {
                     MouseScrollDelta::PixelDelta(p) => p.y as f32 / 40.0,
                 };
                 let (x, y) = self.mouse;
-                match self.settings_screen.as_mut() {
-                    Some(s) => {
+                match (self.dialog.as_mut(), self.settings_screen.as_mut()) {
+                    (Some(d), _) => {
+                        d.wheel(x, y, lines);
+                        self.redraw_if_damaged();
+                    }
+                    (None, Some(s)) => {
                         s.wheel(x, y, lines);
                         self.redraw_if_damaged();
                     }
-                    None => {
+                    (None, None) => {
                         if self.screen.wheel(x, y, lines) {
                             self.request_redraw();
                         }

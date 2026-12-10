@@ -1,5 +1,6 @@
 //! Pantalla principal del prototipo. No sabe nada de ventanas: recibe los eventos del mouse ya en unidades lógicas y dibuja
 //! sobre un `Canvas`. Por eso se puede probar sin abrir ninguna ventana.
 
+pub mod dialogs;
 pub mod screen;
 pub mod settings_screen;

@@ -22,6 +22,21 @@ pub fn load_all(paths: &Paths) -> Vec<Instance> {
     result
 }
 
+/// Borra la carpeta de una instancia con todo lo que tiene adentro (mundos, mods...). Solo borra carpetas que estén dentro de
+/// `data\instances` y nunca esa carpeta en sí.
+pub fn delete(paths: &Paths, instance: &Instance) -> Result<(), String> {
+    let dir = instance.instance_dir(paths);
+    let root = paths.instances_dir();
+    let name_ok = !instance.name.trim().is_empty() && !instance.name.contains(['/', '\\']) && instance.name != "." && instance.name != "..";
+    if !name_ok || dir.parent() != Some(root.as_path()) {
+        return Err(format!("No se borra \"{}\": no es una carpeta de instancia válida.", instance.name));
+    }
+    if !dir.exists() {
+        return Ok(());
+    }
+    fs::remove_dir_all(&dir).map_err(|e| format!("No se pudo borrar la instancia \"{}\": {e}", instance.name))
+}
+
 pub fn exists(paths: &Paths, name: &str) -> bool {
     paths.instances_dir().join(name).is_dir()
 }
@@ -149,5 +164,29 @@ mod tests {
         i.total_play_seconds = 0;
         i.group.clear();
         assert_eq!(i.list_card(), "Survival\n? · Fabric · jar propio");
+    }
+
+    #[test]
+    fn borra_la_instancia_con_todo_adentro_y_nada_mas() {
+        let paths = Paths::new(crate::services::test_util::temp_dir("instancia-borrar"));
+        let a = Instance { name: "Mundo A".to_string(), mc_version: "1.21.1".to_string(), ..Instance::default() };
+        let b = Instance { name: "Mundo B".to_string(), mc_version: "1.21.1".to_string(), ..Instance::default() };
+        a.save(&paths).unwrap();
+        b.save(&paths).unwrap();
+        fs::create_dir_all(a.instance_dir(&paths).join(".minecraft").join("saves").join("w1")).unwrap();
+        fs::write(a.instance_dir(&paths).join(".minecraft").join("saves").join("w1").join("level.dat"), b"x").unwrap();
+        assert_eq!(load_all(&paths).len(), 2);
+        delete(&paths, &a).unwrap();
+        assert!(!exists(&paths, "Mundo A"));
+        assert!(exists(&paths, "Mundo B"), "la otra instancia no se toca");
+        // Borrar una que ya no está no es un error.
+        delete(&paths, &a).unwrap();
+        // Nombres peligrosos: no se borra nada.
+        for name in ["", "  ", "..", ".", "../otra", "a/b", "a\\b"] {
+            let bad = Instance { name: name.to_string(), ..Instance::default() };
+            assert!(delete(&paths, &bad).is_err(), "{name:?}");
+        }
+        assert!(paths.instances_dir().exists());
+        assert!(exists(&paths, "Mundo B"));
     }
 }
