@@ -226,6 +226,61 @@ fn open_folder(path: &std::path::Path) {
     let _ = path;
 }
 
+/// Windows: una ventana nueva se muestra antes de tener su primer dibujo y por un instante se ve negra. Para evitarlo se la crea "en capas"
+/// con opacidad 0 (invisible, pero ya mostrada y lista para dibujarse); apenas tiene su primer cuadro, `reveal` la hace opaca.
+/// En los demás sistemas no hace nada.
+#[cfg(windows)]
+mod fade {
+    use super::*;
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetWindowLongW(hwnd: isize, index: i32) -> i32;
+        fn SetWindowLongW(hwnd: isize, index: i32, value: i32) -> i32;
+        fn SetLayeredWindowAttributes(hwnd: isize, color_key: u32, alpha: u8, flags: u32) -> i32;
+    }
+
+    const GWL_EXSTYLE: i32 = -20;
+    const WS_EX_LAYERED: i32 = 0x0008_0000;
+    const LWA_ALPHA: u32 = 2;
+
+    fn hwnd_of(window: &Window) -> Option<isize> {
+        match window.window_handle().ok()?.as_raw() {
+            RawWindowHandle::Win32(h) => Some(h.hwnd.get()),
+            _ => None,
+        }
+    }
+
+    pub fn hide_until_drawn(window: &Window) {
+        if let Some(hwnd) = hwnd_of(window) {
+            // SAFETY: `hwnd` es la ventana que acabamos de crear; son llamadas simples de user32 (sirven igual en Windows de 32 y 64 bits).
+            unsafe {
+                let style = GetWindowLongW(hwnd, GWL_EXSTYLE);
+                SetWindowLongW(hwnd, GWL_EXSTYLE, style | WS_EX_LAYERED);
+                SetLayeredWindowAttributes(hwnd, 0, 0, LWA_ALPHA);
+            }
+        }
+    }
+
+    pub fn reveal(window: &Window) {
+        if let Some(hwnd) = hwnd_of(window) {
+            // SAFETY: igual que arriba.
+            unsafe {
+                SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+use fade::{hide_until_drawn, reveal};
+
+#[cfg(not(windows))]
+fn hide_until_drawn(_window: &Window) {}
+
+#[cfg(not(windows))]
+fn reveal(_window: &Window) {}
+
 /// Una ventana del sistema con su superficie de dibujo.
 struct Win {
     window: Arc<Window>,
@@ -867,13 +922,16 @@ impl App {
 
     /// Crea una ventana sin bordes (la barra de título la dibuja Velin) con su superficie de dibujo.
     fn make_win(&self, event_loop: &ActiveEventLoop, attributes: winit::window::WindowAttributes) -> Option<Win> {
-        let window = match event_loop.create_window(attributes) {
+        let window = match event_loop.create_window(attributes.with_visible(false)) {
             Ok(w) => Arc::new(w),
             Err(e) => {
                 eprintln!("No se pudo crear la ventana: {e}");
                 return None;
             }
         };
+        // Se muestra, pero sin que se vea nada hasta que tenga su primer dibujo (ver `reveal`).
+        hide_until_drawn(&window);
+        window.set_visible(true);
         let context = self.context.as_ref()?;
         let surface = match softbuffer::Surface::new(context, window.clone()) {
             Ok(s) => s,
@@ -930,7 +988,13 @@ impl App {
                 }
             }
         }
-        let Some(win) = self.make_win(event_loop, attributes) else { return };
+        let Some(mut win) = self.make_win(event_loop, attributes) else { return };
+        {
+            // El primer cuadro se dibuja ya mismo, antes de que la ventana se vea.
+            let App { text, fonts, .. } = &mut *self;
+            render(&mut win, None, |canvas, region| kind.draw(canvas, text, *fonts, region));
+        }
+        reveal(&win.window);
         self.set_main_enabled(false);
         win.window.focus_window();
         self.children.push(Child { win, kind });
@@ -1291,6 +1355,7 @@ impl ApplicationHandler<UserEvent> for App {
             .with_inner_size(LogicalSize::new(WINDOW_WIDTH as f64, WINDOW_HEIGHT as f64))
             .with_resizable(false)
             .with_decorations(false)
+            .with_visible(false)
             .with_window_icon(icon);
         let window = match event_loop.create_window(attributes) {
             Ok(w) => Arc::new(w),
@@ -1300,6 +1365,9 @@ impl ApplicationHandler<UserEvent> for App {
                 return;
             }
         };
+        // Se muestra, pero sin que se vea nada hasta que tenga su primer dibujo (así no hay un destello negro al abrir).
+        hide_until_drawn(&window);
+        window.set_visible(true);
         let context = match softbuffer::Context::new(window.clone()) {
             Ok(c) => c,
             Err(e) => {
@@ -1318,8 +1386,14 @@ impl ApplicationHandler<UserEvent> for App {
         };
         // Para escribir con métodos de entrada (por ejemplo japonés o chino) y recibir el texto ya compuesto.
         window.set_ime_allowed(true);
-        window.request_redraw();
-        self.main = Some(Win { window, surface, force_full: true, mouse: (0.0, 0.0), text_cursor: false });
+        let mut win = Win { window, surface, force_full: true, mouse: (0.0, 0.0), text_cursor: false };
+        {
+            let App { screen, text, fonts, .. } = &mut *self;
+            render(&mut win, None, |canvas, region| screen.draw(canvas, text, *fonts, region));
+        }
+        reveal(&win.window);
+        win.window.request_redraw();
+        self.main = Some(win);
         self.context = Some(context);
     }
 

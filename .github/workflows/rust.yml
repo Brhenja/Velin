@@ -1,4 +1,4 @@
-# Velin 2.0 (Rust): compila y prueba lo que hay en rust/, y arma los prototipos para descargarlos y medirlos.
+# Velin 2.0 (Rust): compila y prueba lo que hay en rust/, y arma la ventana (proto-propio) y la consola (velin-cli) para descargarlas.
 # Se ejecuta solo cuando cambia algo de rust/ (o los idiomas/temas/fuentes que comparte con la versión en C#), o a mano desde Actions.
 name: Rust
 
@@ -61,7 +61,7 @@ jobs:
         run: cargo check -p proto-propio --message-format short
 
   prototype:
-    name: Prototipos (para medir)
+    name: Ventana de Velin 2.0 (proto-propio)
     needs: check
     runs-on: windows-latest
     steps:
@@ -75,12 +75,12 @@ jobs:
 
       - name: Compilar (release)
         working-directory: rust
-        run: cargo build --release -p proto-slint -p proto-propio
+        run: cargo build --release -p proto-propio
 
-      - name: Armar las carpetas de los prototipos
+      - name: Armar la carpeta
         shell: pwsh
         run: |
-          foreach ($name in @('proto-slint', 'proto-propio')) {
+          foreach ($name in @('proto-propio')) {
             $out = "$name-dist"
             New-Item -ItemType Directory -Force -Path "$out/Assets" | Out-Null
             Copy-Item "rust/target/release/$name.exe" $out/
@@ -91,11 +91,6 @@ jobs:
             $kb = [math]::Round((Get-Item "$out/$name.exe").Length / 1KB)
             "### ${name}.exe: $kb KB" | Out-File -Append -FilePath $env:GITHUB_STEP_SUMMARY
           }
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: proto-slint
-          path: proto-slint-dist
 
       - uses: actions/upload-artifact@v4
         with:

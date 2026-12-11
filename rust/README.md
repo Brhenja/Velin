@@ -88,3 +88,7 @@ velin-cli log Prueba
 fondo, botones con íconos, lista de instancias reales (orden y grupo de `settings.json`), cuenta, barra de progreso, estado y Cancelar.
 "Jugar" (o doble clic / Enter) prepara y arranca Minecraft en un hilo aparte, con el mismo núcleo que usa `velin-cli`.
 Todavía sin pantalla: crear/borrar instancias, mods, modpacks, contenido, vault y cuentas (el estado lo dice).
+
+## Slint
+
+`proto-slint` se descartó (peso y licencia): ya no está en el workspace ni se compila en Actions.
