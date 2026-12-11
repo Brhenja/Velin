@@ -21,12 +21,16 @@ use velin_core::services::loader_versions::LoaderVersionsApi;
 use velin_core::services::minecraft_downloader::{MinecraftDownloader, Reporter};
 use velin_core::services::paths::Paths;
 use velin_core::services::{font_choices, instance_view, instances, settings, themes, time_util};
-use velin_ui::{Canvas, Clipboard, Color, Key, Modifiers, RgbaImage, TextCtx, TextEngine, UiFonts, UiTheme};
+use velin_ui::{Canvas, Clipboard, Color, Key, Modifiers, Rect, RgbaImage, TextCtx, TextEngine, UiFonts, UiTheme};
 use winit::application::ApplicationHandler;
-use winit::dpi::LogicalSize;
+use winit::dpi::{LogicalSize, PhysicalPosition};
 use winit::event::{ElementState, Ime, KeyEvent, MouseButton, MouseScrollDelta, StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
+#[cfg(windows)]
+use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::{CursorIcon, Icon, Window, WindowId};
+#[cfg(windows)]
+use winit::platform::windows::{WindowAttributesExtWindows, WindowExtWindows};
 
 /// Colores del tema (los mismos .json que usa la versión en C#) pasados al formato de la interfaz propia.
 fn ui_theme(theme: &ThemeDefinition) -> UiTheme {
@@ -222,11 +226,177 @@ fn open_folder(path: &std::path::Path) {
     let _ = path;
 }
 
+/// Una ventana del sistema con su superficie de dibujo.
+struct Win {
+    window: Arc<Window>,
+    surface: softbuffer::Surface<Arc<Window>, Arc<Window>>,
+    /// true = el próximo dibujo tiene que ser completo (al crearla, al cambiar de tamaño o de pantalla).
+    force_full: bool,
+    /// Posición del mouse en unidades lógicas.
+    mouse: (f32, f32),
+    text_cursor: bool,
+}
+
+/// El contenido de una ventana hija (Ajustes o una ventanita).
+enum ChildKind {
+    Settings(SettingsScreen),
+    Dialog(DialogScreen),
+}
+
+enum ChildEvent {
+    Settings(SettingsEvent),
+    Dialog(DialogEvent),
+}
+
+/// Una ventana hija: aparece encima de la principal, que queda deshabilitada hasta que se cierre.
+struct Child {
+    win: Win,
+    kind: ChildKind,
+}
+
+/// Ventanas que hay que abrir apenas se pueda (hace falta el bucle de eventos para crearlas).
+enum Pending {
+    Settings,
+    Dialog(DialogScreen),
+}
+
+impl ChildKind {
+    fn size(&self) -> (f32, f32) {
+        match self {
+            ChildKind::Settings(_) => (WINDOW_WIDTH, SETTINGS_HEIGHT),
+            ChildKind::Dialog(d) => d.size(),
+        }
+    }
+
+    fn has_damage(&self) -> bool {
+        match self {
+            ChildKind::Settings(s) => s.has_damage(),
+            ChildKind::Dialog(d) => d.has_damage(),
+        }
+    }
+
+    fn take_damage(&mut self) -> Option<Rect> {
+        match self {
+            ChildKind::Settings(s) => s.take_damage(),
+            ChildKind::Dialog(d) => d.take_damage(),
+        }
+    }
+
+    fn draw(&self, canvas: &mut Canvas, text: &mut TextEngine, fonts: UiFonts, region: Option<Rect>) {
+        match self {
+            ChildKind::Settings(s) => s.draw(canvas, text, fonts, region),
+            ChildKind::Dialog(d) => d.draw(canvas, text, fonts, region),
+        }
+    }
+
+    fn mouse_move(&mut self, ctx: &mut TextCtx, x: f32, y: f32) {
+        match self {
+            ChildKind::Settings(s) => s.mouse_move(ctx, x, y),
+            ChildKind::Dialog(d) => d.mouse_move(ctx, x, y),
+        }
+    }
+
+    fn mouse_leave(&mut self, ctx: &mut TextCtx) {
+        match self {
+            ChildKind::Settings(s) => s.mouse_leave(ctx),
+            ChildKind::Dialog(d) => d.mouse_leave(ctx),
+        }
+    }
+
+    fn mouse_down(&mut self, ctx: &mut TextCtx, x: f32, y: f32, mods: Modifiers, now: u64) -> Vec<ChildEvent> {
+        match self {
+            ChildKind::Settings(s) => s.mouse_down(ctx, x, y, mods, now).into_iter().map(ChildEvent::Settings).collect(),
+            ChildKind::Dialog(d) => d.mouse_down(ctx, x, y, mods, now).into_iter().map(ChildEvent::Dialog).collect(),
+        }
+    }
+
+    fn mouse_up(&mut self, x: f32, y: f32) -> Vec<ChildEvent> {
+        match self {
+            ChildKind::Settings(s) => s.mouse_up(x, y).into_iter().map(ChildEvent::Settings).collect(),
+            ChildKind::Dialog(d) => d.mouse_up(x, y).into_iter().map(ChildEvent::Dialog).collect(),
+        }
+    }
+
+    fn wheel(&mut self, x: f32, y: f32, lines: f32) -> bool {
+        match self {
+            ChildKind::Settings(s) => s.wheel(x, y, lines),
+            ChildKind::Dialog(d) => d.wheel(x, y, lines),
+        }
+    }
+
+    fn key(&mut self, ctx: &mut TextCtx, key: &Key, mods: Modifiers) -> Vec<ChildEvent> {
+        match self {
+            ChildKind::Settings(s) => s.key(ctx, key, mods).into_iter().map(ChildEvent::Settings).collect(),
+            ChildKind::Dialog(d) => d.key(ctx, key, mods).into_iter().map(ChildEvent::Dialog).collect(),
+        }
+    }
+
+    fn tick_caret(&mut self) -> bool {
+        match self {
+            ChildKind::Settings(s) => s.tick_caret(),
+            ChildKind::Dialog(d) => d.tick_caret(),
+        }
+    }
+
+    fn wants_blink(&self) -> bool {
+        match self {
+            ChildKind::Settings(s) => s.wants_blink(),
+            ChildKind::Dialog(d) => d.wants_blink(),
+        }
+    }
+
+    fn wants_text_cursor(&self, x: f32, y: f32) -> bool {
+        match self {
+            ChildKind::Settings(s) => s.wants_text_cursor(x, y),
+            ChildKind::Dialog(d) => d.wants_text_cursor(x, y),
+        }
+    }
+}
+
+/// Dibuja una ventana: solo la zona que cambió si el búfer todavía tiene el dibujo anterior, o todo si no.
+fn render(win: &mut Win, damage: Option<Rect>, draw: impl FnOnce(&mut Canvas, Option<Rect>)) {
+    let size = win.window.inner_size();
+    let (Some(width), Some(height)) = (NonZeroU32::new(size.width), NonZeroU32::new(size.height)) else {
+        return;
+    };
+    if win.surface.resize(width, height).is_err() {
+        return;
+    }
+    let scale = win.window.scale_factor() as f32;
+    let mut buffer = match win.surface.buffer_mut() {
+        Ok(b) => b,
+        Err(_) => return,
+    };
+    // Si el búfer todavía tiene el dibujo anterior (age 1), alcanza con redibujar lo que cambió: gasta mucho menos CPU
+    // (por ejemplo al scrollear la lista). Si no, o en el primer dibujo, se dibuja todo.
+    let region = if buffer.age() == 1 && !win.force_full { damage } else { None };
+    win.force_full = false;
+    {
+        // Se dibuja directo en el búfer de la ventana: no hay ninguna copia extra de la imagen en memoria.
+        let mut canvas = Canvas::new(&mut buffer, size.width as usize, size.height as usize, scale);
+        draw(&mut canvas, region);
+    }
+    let damage_rect = region.and_then(|r| {
+        let x0 = ((r.x * scale).floor().max(0.0)) as u32;
+        let y0 = ((r.y * scale).floor().max(0.0)) as u32;
+        let x1 = (((r.x + r.w) * scale).ceil() as u32).min(size.width);
+        let y1 = (((r.y + r.h) * scale).ceil() as u32).min(size.height);
+        Some(softbuffer::Rect { x: x0, y: y0, width: NonZeroU32::new(x1.checked_sub(x0)?)?, height: NonZeroU32::new(y1.checked_sub(y0)?)? })
+    });
+    let _ = match damage_rect {
+        Some(rect) => buffer.present_with_damage(&[rect]),
+        None => buffer.present(),
+    };
+}
+
 struct App {
-    window: Option<Arc<Window>>,
-    // El contexto se guarda mientras viva la superficie (algunas plataformas lo necesitan).
+    /// La ventana principal (se crea cuando el sistema lo permite).
+    main: Option<Win>,
+    /// Ventanas hijas, de la más vieja a la más nueva (la última es la de arriba).
+    children: Vec<Child>,
+    pending: Vec<Pending>,
+    // El contexto se guarda mientras vivan las superficies (algunas plataformas lo necesitan).
     context: Option<softbuffer::Context<Arc<Window>>>,
-    surface: Option<softbuffer::Surface<Arc<Window>, Arc<Window>>>,
     proxy: EventLoopProxy<UserEvent>,
     paths: Paths,
     app_settings: AppSettings,
@@ -235,19 +405,11 @@ struct App {
     themes: Vec<ThemeDefinition>,
     ui_theme: UiTheme,
     screen: MainScreen,
-    settings_screen: Option<SettingsScreen>,
-    /// Una ventanita encima de todo (Nueva instancia, confirmaciones).
-    dialog: Option<DialogScreen>,
     text: TextEngine,
     fonts: UiFonts,
     clipboard: SystemClipboard,
     mods: Modifiers,
     start: Instant,
-    /// Posición del mouse en unidades lógicas.
-    mouse: (f32, f32),
-    text_cursor: bool,
-    /// true = el próximo dibujo tiene que ser completo (por ejemplo al cambiar de pantalla).
-    force_full: bool,
     /// Todas las instancias del disco y cuáles se muestran (posiciones dentro de `all_instances`), ya ordenadas y filtradas.
     all_instances: Vec<Instance>,
     view: Vec<usize>,
@@ -280,9 +442,10 @@ impl App {
         let screen = App::build_main_screen(&loc, &ui_theme, &app_settings);
 
         let mut app = App {
-            window: None,
+            main: None,
+            children: Vec::new(),
+            pending: Vec::new(),
             context: None,
-            surface: None,
             proxy,
             paths,
             app_settings,
@@ -291,16 +454,11 @@ impl App {
             themes: theme_list,
             ui_theme,
             screen,
-            settings_screen: None,
-            dialog: None,
             text,
             fonts,
             clipboard: SystemClipboard::default(),
             mods: Modifiers::NONE,
             start: Instant::now(),
-            mouse: (0.0, 0.0),
-            text_cursor: false,
-            force_full: true,
             all_instances: Vec::new(),
             view: Vec::new(),
             cancel: None,
@@ -371,97 +529,12 @@ impl App {
             self.screen.set_progress(Some(0.0));
         }
         self.screen.set_status(status);
-        self.force_full = true;
-    }
-
-    fn scale(&self) -> f32 {
-        self.window.as_ref().map(|w| w.scale_factor() as f32).unwrap_or(1.0)
+        self.mark_main_full();
     }
 
     fn now_ms(&self) -> u64 {
         self.start.elapsed().as_millis() as u64
     }
-
-    fn request_redraw(&self) {
-        if let Some(window) = &self.window {
-            window.request_redraw();
-        }
-    }
-
-    fn has_damage(&self) -> bool {
-        if let Some(d) = &self.dialog {
-            return d.has_damage();
-        }
-        match &self.settings_screen {
-            Some(s) => s.has_damage(),
-            None => self.screen.has_damage(),
-        }
-    }
-
-    fn redraw_if_damaged(&self) {
-        if self.has_damage() || self.force_full {
-            self.request_redraw();
-        }
-    }
-
-    fn redraw(&mut self) {
-        let (Some(window), Some(surface)) = (self.window.as_ref(), self.surface.as_mut()) else {
-            return;
-        };
-        let size = window.inner_size();
-        let (Some(width), Some(height)) = (NonZeroU32::new(size.width), NonZeroU32::new(size.height)) else {
-            return;
-        };
-        if surface.resize(width, height).is_err() {
-            return;
-        }
-        let scale = window.scale_factor() as f32;
-        let damage = match (self.dialog.as_mut(), self.settings_screen.as_mut()) {
-            (Some(d), _) => d.take_damage(),
-            (None, Some(s)) => s.take_damage(),
-            (None, None) => self.screen.take_damage(),
-        };
-        let mut buffer = match surface.buffer_mut() {
-            Ok(b) => b,
-            Err(_) => return,
-        };
-        // Si el búfer todavía tiene el dibujo anterior (age 1), alcanza con redibujar lo que cambió: gasta mucho menos CPU
-        // (por ejemplo al scrollear la lista). Si no, o al cambiar de pantalla, se dibuja todo.
-        let region = if buffer.age() == 1 && !self.force_full { damage } else { None };
-        self.force_full = false;
-        {
-            // Se dibuja directo en el búfer de la ventana: no hay ninguna copia extra de la imagen en memoria.
-            let mut canvas = Canvas::new(&mut buffer, size.width as usize, size.height as usize, scale);
-            match (self.dialog.as_ref(), self.settings_screen.as_ref()) {
-                (Some(d), _) => d.draw(&mut canvas, &mut self.text, self.fonts, region),
-                (None, Some(s)) => s.draw(&mut canvas, &mut self.text, self.fonts, region),
-                (None, None) => self.screen.draw(&mut canvas, &mut self.text, self.fonts, region),
-            }
-        }
-        let damage_rect = region.and_then(|r| {
-            let x0 = ((r.x * scale).floor().max(0.0)) as u32;
-            let y0 = ((r.y * scale).floor().max(0.0)) as u32;
-            let x1 = (((r.x + r.w) * scale).ceil() as u32).min(size.width);
-            let y1 = (((r.y + r.h) * scale).ceil() as u32).min(size.height);
-            Some(softbuffer::Rect {
-                x: x0,
-                y: y0,
-                width: NonZeroU32::new(x1.checked_sub(x0)?)?,
-                height: NonZeroU32::new(y1.checked_sub(y0)?)?,
-            })
-        });
-        let _ = match damage_rect {
-            Some(rect) => buffer.present_with_damage(&[rect]),
-            None => buffer.present(),
-        };
-    }
-
-    fn to_logical(&self, x: f64, y: f64) -> (f32, f32) {
-        let scale = self.scale();
-        (x as f32 / scale, y as f32 / scale)
-    }
-
-    // ───────── Instancias ─────────
 
     /// Vuelve a leer las instancias del disco y rearma la lista (orden y grupo de los ajustes). `keep` = nombre de la que debe quedar
     /// elegida; `group` = el grupo a mostrar (vacío = todos).
@@ -506,8 +579,6 @@ impl App {
         };
         self.screen.set_account_label(label);
     }
-
-    // ───────── Lanzar el juego ─────────
 
     fn start_launch(&mut self) {
         let Some(instance) = self.selected_instance().cloned() else {
@@ -571,11 +642,11 @@ impl App {
     fn on_user_event(&mut self, event: UserEvent) {
         match event {
             UserEvent::Manifest(result) => {
-                let events = self.dialog.as_mut().map(|d| d.set_manifest(result)).unwrap_or_default();
+                let events = self.dialog_mut().map(|d| d.set_manifest(result)).unwrap_or_default();
                 self.handle_dialog_events(events);
             }
             UserEvent::LoaderVersions { mc, loader, versions } => {
-                let events = self.dialog.as_mut().map(|d| d.set_loader_versions(&mc, &loader, versions)).unwrap_or_default();
+                let events = self.dialog_mut().map(|d| d.set_loader_versions(&mc, &loader, versions)).unwrap_or_default();
                 self.handle_dialog_events(events);
             }
             UserEvent::Message(text) => self.screen.set_status(text),
@@ -589,7 +660,7 @@ impl App {
                 self.screen.set_status(self.loc.t("status_launching"));
                 // Con "mantener abierto" apagado, el launcher se esconde mientras se juega y vuelve al cerrar el juego.
                 if !self.app_settings.keep_launcher_open {
-                    if let Some(w) = &self.window {
+                    if let Some(w) = self.main_window() {
                         w.set_minimized(true);
                     }
                 }
@@ -603,7 +674,7 @@ impl App {
             }
             UserEvent::Exited { code, log } => {
                 self.playing = false;
-                if let Some(w) = &self.window {
+                if let Some(w) = self.main_window() {
                     w.set_minimized(false);
                 }
                 let keep = self.selected_instance().map(|i| i.name.clone());
@@ -624,12 +695,12 @@ impl App {
         for event in events {
             match event {
                 MainEvent::DragWindow => {
-                    if let Some(w) = &self.window {
+                    if let Some(w) = self.main_window() {
                         let _ = w.drag_window();
                     }
                 }
                 MainEvent::Minimize => {
-                    if let Some(w) = &self.window {
+                    if let Some(w) = self.main_window() {
                         w.set_minimized(true);
                     }
                 }
@@ -677,158 +748,8 @@ impl App {
         }
     }
 
-    // ───────── Ajustes ─────────
-
-    /// Cambia el alto de la ventana (Ajustes es más alta que la ventana principal).
-    fn resize_window(&mut self, width: f32, height: f32) {
-        if let Some(w) = &self.window {
-            let _ = w.request_inner_size(LogicalSize::new(width as f64, height as f64));
-        }
-        self.force_full = true;
-    }
-
     fn build_settings_screen(&self, settings: &AppSettings, loc: &Localization) -> SettingsScreen {
         SettingsScreen::new(settings, loc, self.languages.clone(), &self.themes, self.ui_theme.clone(), &self.paths)
-    }
-
-    fn open_settings(&mut self) {
-        let screen = self.build_settings_screen(&self.app_settings.clone(), &self.loc);
-        self.settings_screen = Some(screen);
-        self.resize_window(WINDOW_WIDTH, SETTINGS_HEIGHT);
-        self.request_redraw();
-    }
-
-    fn close_settings(&mut self) {
-        self.settings_screen = None;
-        self.resize_window(WINDOW_WIDTH, WINDOW_HEIGHT);
-        if self.text_cursor {
-            self.text_cursor = false;
-            if let Some(w) = &self.window {
-                w.set_cursor(CursorIcon::Default);
-            }
-        }
-        self.request_redraw();
-    }
-
-    /// Reacciona a lo que pasó en la pantalla de Ajustes.
-    fn handle_settings_events(&mut self, events: Vec<SettingsEvent>) {
-        for event in events {
-            match event {
-                SettingsEvent::DragWindow => {
-                    if let Some(w) = &self.window {
-                        let _ = w.drag_window();
-                    }
-                }
-                SettingsEvent::Minimize => {
-                    if let Some(w) = &self.window {
-                        w.set_minimized(true);
-                    }
-                }
-                SettingsEvent::Close => {
-                    self.close_settings();
-                    return;
-                }
-                SettingsEvent::OpenUrl(url) => open_target(&url),
-                SettingsEvent::OpenDataFolder => open_target(&self.paths.data_dir().to_string_lossy()),
-                // Elegir otro tema lo muestra en el acto (si no se guarda, al cerrar vuelve el de antes).
-                SettingsEvent::ThemeChanged => {
-                    let name = self.settings_screen.as_ref().and_then(|s| s.selected_theme_name());
-                    if let Some(name) = name {
-                        let preview = self.theme_named(&name);
-                        if let Some(s) = self.settings_screen.as_mut() {
-                            s.set_theme(preview);
-                        }
-                    }
-                }
-                // Lo mismo con el idioma: la pantalla se arma de nuevo en el idioma elegido, con todo lo que ya se había cambiado.
-                SettingsEvent::LanguageChanged => {
-                    let Some(old) = self.settings_screen.as_ref() else { return };
-                    let Some(code) = old.selected_language() else { return };
-                    let snapshot = old.snapshot(&self.app_settings);
-                    let section = old.section();
-                    let theme = old.selected_theme_name().map(|n| self.theme_named(&n));
-                    let loc = Localization::load(Some(&code), &self.paths.built_in_lang_dir(), &self.paths.user_lang_dir());
-                    let mut screen = self.build_settings_screen(&snapshot, &loc);
-                    if let Some(theme) = theme {
-                        screen.set_theme(theme);
-                    }
-                    screen.select_section(section);
-                    screen.mark_all();
-                    self.settings_screen = Some(screen);
-                    self.force_full = true;
-                }
-                SettingsEvent::Save => self.save_settings(),
-            }
-        }
-    }
-
-    /// Guarda los ajustes y los aplica en el acto: idioma, tema y estilo de la ventana (nueva o legacy), sin reiniciar.
-    fn save_settings(&mut self) {
-        let base = self.app_settings.clone();
-        let collected = match self.settings_screen.as_mut() {
-            Some(s) => s.collect(&base),
-            None => return,
-        };
-        let new_settings = match collected {
-            Ok(s) => s,
-            Err(message) => {
-                // Algo está mal escrito (por ejemplo el proxy): se queda en Ajustes y lo dice.
-                if let Some(s) = self.settings_screen.as_mut() {
-                    s.set_message(&message);
-                }
-                return;
-            }
-        };
-        let saved = settings::save(&self.paths, &new_settings);
-        let message = match saved {
-            Ok(()) => {
-                self.app_settings = new_settings;
-                let code = language::effective_code(&self.app_settings.language, &self.languages, system_culture().as_deref());
-                self.loc = Localization::load(Some(&code), &self.paths.built_in_lang_dir(), &self.paths.user_lang_dir());
-                self.ui_theme = self.theme_named(&self.app_settings.theme_name.clone());
-                self.settings_screen = None;
-                self.resize_window(WINDOW_WIDTH, WINDOW_HEIGHT);
-                self.rebuild_screen();
-                self.loc.t("settings_saved")
-            }
-            Err(e) => {
-                if let Some(s) = self.settings_screen.as_mut() {
-                    s.set_message(&format!("No se pudo guardar: {e}"));
-                }
-                return;
-            }
-        };
-        self.close_settings();
-        self.screen.set_status(message);
-        self.request_redraw();
-    }
-
-    // ───────── Ventanitas (Nueva instancia, confirmaciones) ─────────
-
-    fn open_dialog(&mut self, dialog: DialogScreen) {
-        let (w, h) = dialog.size();
-        self.dialog = Some(dialog);
-        self.resize_window(w, h);
-        self.request_redraw();
-    }
-
-    fn close_dialog(&mut self) {
-        if self.dialog.take().is_none() {
-            return;
-        }
-        // Se vuelve al tamaño de la pantalla que está debajo (Ajustes es más alta que la principal).
-        if self.settings_screen.is_some() {
-            self.resize_window(WINDOW_WIDTH, SETTINGS_HEIGHT);
-        } else {
-            self.resize_window(WINDOW_WIDTH, WINDOW_HEIGHT);
-        }
-        if self.text_cursor {
-            self.text_cursor = false;
-            if let Some(w) = &self.window {
-                w.set_cursor(CursorIcon::Default);
-            }
-        }
-        self.request_redraw();
     }
 
     fn open_new_instance(&mut self) {
@@ -898,32 +819,292 @@ impl App {
         }
     }
 
+    // ───────── Ventanas ─────────
+
+    fn main_window(&self) -> Option<&Arc<Window>> {
+        self.main.as_ref().map(|m| &m.window)
+    }
+
+    fn mark_main_full(&mut self) {
+        if let Some(m) = self.main.as_mut() {
+            m.force_full = true;
+        }
+    }
+
+    fn dialog_mut(&mut self) -> Option<&mut DialogScreen> {
+        self.children.iter_mut().find_map(|c| match &mut c.kind {
+            ChildKind::Dialog(d) => Some(d),
+            _ => None,
+        })
+    }
+
+    fn settings_mut(&mut self) -> Option<&mut SettingsScreen> {
+        self.children.iter_mut().find_map(|c| match &mut c.kind {
+            ChildKind::Settings(s) => Some(s),
+            _ => None,
+        })
+    }
+
+    /// Pide un redibujo de todas las ventanas que tienen algo para redibujar.
+    fn redraw_if_damaged(&self) {
+        if let Some(m) = &self.main {
+            if m.force_full || self.screen.has_damage() {
+                m.window.request_redraw();
+            }
+        }
+        for c in &self.children {
+            if c.win.force_full || c.kind.has_damage() {
+                c.win.window.request_redraw();
+            }
+        }
+    }
+
+    fn request_redraw(&self) {
+        if let Some(m) = &self.main {
+            m.window.request_redraw();
+        }
+    }
+
+    /// Crea una ventana sin bordes (la barra de título la dibuja Velin) con su superficie de dibujo.
+    fn make_win(&self, event_loop: &ActiveEventLoop, attributes: winit::window::WindowAttributes) -> Option<Win> {
+        let window = match event_loop.create_window(attributes) {
+            Ok(w) => Arc::new(w),
+            Err(e) => {
+                eprintln!("No se pudo crear la ventana: {e}");
+                return None;
+            }
+        };
+        let context = self.context.as_ref()?;
+        let surface = match softbuffer::Surface::new(context, window.clone()) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("No se pudo crear la superficie de dibujo: {e}");
+                return None;
+            }
+        };
+        // Para escribir con métodos de entrada (por ejemplo japonés o chino) y recibir el texto ya compuesto.
+        window.set_ime_allowed(true);
+        window.request_redraw();
+        Some(Win { window, surface, force_full: true, mouse: (0.0, 0.0), text_cursor: false })
+    }
+
+    /// Abre las ventanas hijas que quedaron pedidas.
+    fn flush_pending(&mut self, event_loop: &ActiveEventLoop) {
+        if self.main.is_none() {
+            return;
+        }
+        while !self.pending.is_empty() {
+            let pending = self.pending.remove(0);
+            let (kind, title) = match pending {
+                Pending::Settings => (ChildKind::Settings(self.build_settings_screen(&self.app_settings.clone(), &self.loc)), self.loc.t("settings_title")),
+                Pending::Dialog(d) => (ChildKind::Dialog(d), "Velin".to_string()),
+            };
+            self.open_child(event_loop, kind, &title);
+        }
+    }
+
+    /// Abre una ventana hija centrada sobre la principal. Mientras esté abierta, la principal no recibe nada (como una ventana modal).
+    fn open_child(&mut self, event_loop: &ActiveEventLoop, kind: ChildKind, title: &str) {
+        let (w, h) = kind.size();
+        let Some(main) = self.main.as_ref() else { return };
+        let mut attributes = Window::default_attributes()
+            .with_title(title)
+            .with_inner_size(LogicalSize::new(w as f64, h as f64))
+            .with_resizable(false)
+            .with_decorations(false)
+            .with_window_icon(Icon::from_rgba(RgbaImage::velin_icon().rgba, 64, 64).ok());
+        // Centrada sobre la ventana principal (en píxeles reales).
+        if let Ok(position) = main.window.outer_position() {
+            let size = main.window.outer_size();
+            let scale = main.window.scale_factor();
+            let x = position.x + ((size.width as f64 - w as f64 * scale) / 2.0) as i32;
+            let y = position.y + ((size.height as f64 - h as f64 * scale) / 2.0) as i32;
+            attributes = attributes.with_position(PhysicalPosition::new(x, y));
+        }
+        // En Windows la principal es la "dueña": la hija queda siempre arriba de ella y no aparece en la barra de tareas.
+        #[cfg(windows)]
+        {
+            if let Ok(handle) = main.window.window_handle() {
+                if let RawWindowHandle::Win32(h) = handle.as_raw() {
+                    attributes = attributes.with_owner_window(h.hwnd.get());
+                }
+            }
+        }
+        let Some(win) = self.make_win(event_loop, attributes) else { return };
+        self.set_main_enabled(false);
+        win.window.focus_window();
+        self.children.push(Child { win, kind });
+    }
+
+    /// Habilita o deshabilita la entrada de la ventana principal (en Windows, de verdad; en el resto se ignora el mouse y el teclado).
+    fn set_main_enabled(&self, enabled: bool) {
+        #[cfg(windows)]
+        {
+            if let Some(m) = &self.main {
+                m.window.set_enable(enabled);
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = enabled;
+        }
+    }
+
+    /// Cierra la ventana hija de arriba y le devuelve el foco a la de abajo.
+    fn close_top_child(&mut self) {
+        if self.children.is_empty() {
+            return;
+        }
+        // La principal se vuelve a habilitar ANTES de destruir la hija: si no, Windows puede mandarla al fondo.
+        if self.children.len() == 1 {
+            self.set_main_enabled(true);
+        }
+        self.children.pop();
+        match self.children.last() {
+            Some(c) => c.win.window.focus_window(),
+            None => {
+                if let Some(m) = &self.main {
+                    m.window.focus_window();
+                }
+            }
+        }
+        self.mark_main_full();
+        self.redraw_if_damaged();
+    }
+
+    // ───────── Ajustes ─────────
+
+    fn open_settings(&mut self) {
+        if self.children.is_empty() && self.pending.is_empty() {
+            self.pending.push(Pending::Settings);
+        }
+    }
+
+    /// Reacciona a lo que pasó en la ventana de Ajustes.
+    fn handle_settings_events(&mut self, events: Vec<SettingsEvent>) {
+        for event in events {
+            match event {
+                SettingsEvent::DragWindow => {
+                    if let Some(c) = self.children.last() {
+                        let _ = c.win.window.drag_window();
+                    }
+                }
+                SettingsEvent::Minimize => {
+                    if let Some(w) = self.main_window() {
+                        w.set_minimized(true);
+                    }
+                }
+                SettingsEvent::Close => {
+                    self.close_top_child();
+                    return;
+                }
+                SettingsEvent::OpenUrl(url) => open_target(&url),
+                SettingsEvent::OpenDataFolder => open_target(&self.paths.data_dir().to_string_lossy()),
+                // Elegir otro tema lo muestra en el acto (si no se guarda, al cerrar vuelve el de antes).
+                SettingsEvent::ThemeChanged => {
+                    let name = self.settings_mut().and_then(|s| s.selected_theme_name());
+                    if let Some(name) = name {
+                        let preview = self.theme_named(&name);
+                        if let Some(s) = self.settings_mut() {
+                            s.set_theme(preview);
+                        }
+                    }
+                }
+                // Lo mismo con el idioma: la pantalla se arma de nuevo en el idioma elegido, con todo lo que ya se había cambiado.
+                SettingsEvent::LanguageChanged => {
+                    let base = self.app_settings.clone();
+                    let (code, snapshot, section, theme_name) = {
+                        let Some(old) = self.settings_mut() else { return };
+                        let Some(code) = old.selected_language() else { return };
+                        (code, old.snapshot(&base), old.section(), old.selected_theme_name())
+                    };
+                    let theme = theme_name.map(|n| self.theme_named(&n));
+                    let loc = Localization::load(Some(&code), &self.paths.built_in_lang_dir(), &self.paths.user_lang_dir());
+                    let mut screen = self.build_settings_screen(&snapshot, &loc);
+                    if let Some(theme) = theme {
+                        screen.set_theme(theme);
+                    }
+                    screen.select_section(section);
+                    screen.mark_all();
+                    if let Some(child) = self.children.iter_mut().find(|c| matches!(c.kind, ChildKind::Settings(_))) {
+                        child.kind = ChildKind::Settings(screen);
+                        child.win.force_full = true;
+                    }
+                }
+                SettingsEvent::Save => self.save_settings(),
+            }
+        }
+    }
+
+    /// Guarda los ajustes y los aplica en el acto: idioma, tema y estilo de la ventana (nueva o legacy), sin reiniciar.
+    fn save_settings(&mut self) {
+        let base = self.app_settings.clone();
+        let collected = match self.settings_mut() {
+            Some(s) => s.collect(&base),
+            None => return,
+        };
+        let new_settings = match collected {
+            Ok(s) => s,
+            Err(message) => {
+                // Algo está mal escrito (por ejemplo el proxy): se queda en Ajustes y lo dice.
+                if let Some(s) = self.settings_mut() {
+                    s.set_message(&message);
+                }
+                return;
+            }
+        };
+        match settings::save(&self.paths, &new_settings) {
+            Ok(()) => {
+                self.app_settings = new_settings;
+                let code = language::effective_code(&self.app_settings.language, &self.languages, system_culture().as_deref());
+                self.loc = Localization::load(Some(&code), &self.paths.built_in_lang_dir(), &self.paths.user_lang_dir());
+                self.ui_theme = self.theme_named(&self.app_settings.theme_name.clone());
+                self.close_top_child();
+                self.rebuild_screen();
+                let message = self.loc.t("settings_saved");
+                self.screen.set_status(message);
+                self.redraw_if_damaged();
+            }
+            Err(e) => {
+                if let Some(s) = self.settings_mut() {
+                    s.set_message(&format!("No se pudo guardar: {e}"));
+                }
+            }
+        }
+    }
+
+    // ───────── Ventanitas (Nueva instancia, confirmaciones) ─────────
+
+    fn open_dialog(&mut self, dialog: DialogScreen) {
+        self.pending.push(Pending::Dialog(dialog));
+    }
+
     fn handle_dialog_events(&mut self, events: Vec<DialogEvent>) {
         for event in events {
             match event {
                 DialogEvent::DragWindow => {
-                    if let Some(w) = &self.window {
-                        let _ = w.drag_window();
+                    if let Some(c) = self.children.last() {
+                        let _ = c.win.window.drag_window();
                     }
                 }
                 DialogEvent::Minimize => {
-                    if let Some(w) = &self.window {
+                    if let Some(w) = self.main_window() {
                         w.set_minimized(true);
                     }
                 }
                 DialogEvent::Close => {
-                    self.close_dialog();
+                    self.close_top_child();
                     return;
                 }
                 DialogEvent::NeedLoaderVersions { mc, loader } => self.fetch_loader_versions(mc, loader),
                 DialogEvent::Created(name) => {
-                    self.close_dialog();
+                    self.close_top_child();
                     self.reload_instances(Some(name), None);
                     self.screen.set_status("");
                     return;
                 }
                 DialogEvent::Confirmed(tag) => {
-                    self.close_dialog();
+                    self.close_top_child();
                     if let Some(name) = tag.strip_prefix("delete:") {
                         self.delete_instance(name);
                     }
@@ -933,29 +1114,134 @@ impl App {
         }
     }
 
+    fn handle_child_events(&mut self, events: Vec<ChildEvent>) {
+        for event in events {
+            match event {
+                ChildEvent::Settings(e) => self.handle_settings_events(vec![e]),
+                ChildEvent::Dialog(e) => self.handle_dialog_events(vec![e]),
+            }
+        }
+    }
+
+    // ───────── Teclado y dibujo ─────────
+
     fn on_key(&mut self, key: Key) {
-        let scale = self.scale();
         let mods = self.mods;
-        if self.dialog.is_some() {
+        if let Some(i) = self.children.len().checked_sub(1) {
+            let scale = self.children[i].win.window.scale_factor() as f32;
             let events = {
-                let d = self.dialog.as_mut().expect("hay una ventanita");
                 let mut ctx = TextCtx { text: &mut self.text, fonts: self.fonts, scale, clipboard: &mut self.clipboard };
-                d.key(&mut ctx, &key, mods)
+                self.children[i].kind.key(&mut ctx, &key, mods)
             };
-            self.handle_dialog_events(events);
-        } else if self.settings_screen.is_some() {
-            let events = {
-                let s = self.settings_screen.as_mut().expect("hay una pantalla de Ajustes");
-                let mut ctx = TextCtx { text: &mut self.text, fonts: self.fonts, scale, clipboard: &mut self.clipboard };
-                s.key(&mut ctx, &key, mods)
-            };
-            self.handle_settings_events(events);
+            self.handle_child_events(events);
         } else {
+            let scale = self.main.as_ref().map(|m| m.window.scale_factor() as f32).unwrap_or(1.0);
             let events = {
                 let mut ctx = TextCtx { text: &mut self.text, fonts: self.fonts, scale, clipboard: &mut self.clipboard };
                 self.screen.key(&mut ctx, &key, mods)
             };
             self.handle_main_events(events);
+        }
+        self.redraw_if_damaged();
+    }
+
+    fn redraw_window(&mut self, id: WindowId) {
+        if self.main.as_ref().map_or(false, |m| m.window.id() == id) {
+            let damage = self.screen.take_damage();
+            let App { main, text, fonts, screen, .. } = self;
+            if let Some(win) = main.as_mut() {
+                render(win, damage, |canvas, region| screen.draw(canvas, text, *fonts, region));
+            }
+        } else if let Some(i) = self.children.iter().position(|c| c.win.window.id() == id) {
+            let App { children, text, fonts, .. } = self;
+            let child = &mut children[i];
+            let damage = child.kind.take_damage();
+            let (win, kind) = (&mut child.win, &child.kind);
+            render(win, damage, |canvas, region| kind.draw(canvas, text, *fonts, region));
+        }
+    }
+
+    /// El mouse se movió dentro de una ventana (posición en píxeles reales).
+    fn on_cursor_moved(&mut self, id: WindowId, px: f64, py: f64) {
+        if let Some(i) = self.children.iter().position(|c| c.win.window.id() == id) {
+            let scale = self.children[i].win.window.scale_factor() as f32;
+            let (x, y) = (px as f32 / scale, py as f32 / scale);
+            let child = &mut self.children[i];
+            child.win.mouse = (x, y);
+            {
+                let mut ctx = TextCtx { text: &mut self.text, fonts: self.fonts, scale, clipboard: &mut self.clipboard };
+                child.kind.mouse_move(&mut ctx, x, y);
+            }
+            // El cursor del mouse cambia a una "I" sobre las cajas de texto.
+            let want_text = child.kind.wants_text_cursor(x, y);
+            if want_text != child.win.text_cursor {
+                child.win.text_cursor = want_text;
+                child.win.window.set_cursor(if want_text { CursorIcon::Text } else { CursorIcon::Default });
+            }
+        } else if self.children.is_empty() && self.main.as_ref().map_or(false, |m| m.window.id() == id) {
+            let scale = self.main.as_ref().map(|m| m.window.scale_factor() as f32).unwrap_or(1.0);
+            let (x, y) = (px as f32 / scale, py as f32 / scale);
+            if let Some(m) = self.main.as_mut() {
+                m.mouse = (x, y);
+            }
+            let events = {
+                let mut ctx = TextCtx { text: &mut self.text, fonts: self.fonts, scale, clipboard: &mut self.clipboard };
+                self.screen.mouse_move(&mut ctx, x, y)
+            };
+            self.handle_main_events(events);
+        }
+        self.redraw_if_damaged();
+    }
+
+    fn on_cursor_left(&mut self, id: WindowId) {
+        if let Some(i) = self.children.iter().position(|c| c.win.window.id() == id) {
+            let scale = self.children[i].win.window.scale_factor() as f32;
+            let mut ctx = TextCtx { text: &mut self.text, fonts: self.fonts, scale, clipboard: &mut self.clipboard };
+            self.children[i].kind.mouse_leave(&mut ctx);
+        } else if self.main.as_ref().map_or(false, |m| m.window.id() == id) {
+            let scale = self.main.as_ref().map(|m| m.window.scale_factor() as f32).unwrap_or(1.0);
+            let mut ctx = TextCtx { text: &mut self.text, fonts: self.fonts, scale, clipboard: &mut self.clipboard };
+            self.screen.mouse_leave(&mut ctx);
+        }
+        self.redraw_if_damaged();
+    }
+
+    fn on_mouse_button(&mut self, id: WindowId, state: ElementState) {
+        let now = self.now_ms();
+        let mods = self.mods;
+        if let Some(i) = self.children.iter().position(|c| c.win.window.id() == id) {
+            let scale = self.children[i].win.window.scale_factor() as f32;
+            let (x, y) = self.children[i].win.mouse;
+            let events = match state {
+                ElementState::Pressed => {
+                    let mut ctx = TextCtx { text: &mut self.text, fonts: self.fonts, scale, clipboard: &mut self.clipboard };
+                    self.children[i].kind.mouse_down(&mut ctx, x, y, mods, now)
+                }
+                ElementState::Released => self.children[i].kind.mouse_up(x, y),
+            };
+            self.handle_child_events(events);
+        } else if self.children.is_empty() && self.main.as_ref().map_or(false, |m| m.window.id() == id) {
+            let scale = self.main.as_ref().map(|m| m.window.scale_factor() as f32).unwrap_or(1.0);
+            let (x, y) = self.main.as_ref().map(|m| m.mouse).unwrap_or((0.0, 0.0));
+            let events = match state {
+                ElementState::Pressed => {
+                    let mut ctx = TextCtx { text: &mut self.text, fonts: self.fonts, scale, clipboard: &mut self.clipboard };
+                    self.screen.mouse_down(&mut ctx, x, y, mods, now)
+                }
+                ElementState::Released => self.screen.mouse_up(x, y),
+            };
+            self.handle_main_events(events);
+        }
+        self.redraw_if_damaged();
+    }
+
+    fn on_wheel(&mut self, id: WindowId, lines: f32) {
+        if let Some(i) = self.children.iter().position(|c| c.win.window.id() == id) {
+            let (x, y) = self.children[i].win.mouse;
+            self.children[i].kind.wheel(x, y, lines);
+        } else if self.children.is_empty() && self.main.as_ref().map_or(false, |m| m.window.id() == id) {
+            let (x, y) = self.main.as_ref().map(|m| m.mouse).unwrap_or((0.0, 0.0));
+            self.screen.wheel(x, y, lines);
         }
         self.redraw_if_damaged();
     }
@@ -965,13 +1251,12 @@ impl ApplicationHandler<UserEvent> for App {
     // Cuando pasa el tiempo programado: hace parpadear el cursor de una caja de texto o, si nadie toca nada, devuelve la memoria.
     fn new_events(&mut self, event_loop: &ActiveEventLoop, cause: StartCause) {
         if let StartCause::ResumeTimeReached { .. } = cause {
-            let blinking = match (self.dialog.as_mut(), self.settings_screen.as_mut()) {
-                (Some(d), _) => d.tick_caret(),
-                (None, Some(s)) => s.tick_caret(),
-                _ => false,
-            };
+            let blinking = self.children.last_mut().map_or(false, |c| c.kind.tick_caret());
             if blinking {
-                self.request_redraw();
+                self.redraw_if_damaged();
+                if let Some(c) = self.children.last() {
+                    c.win.window.request_redraw();
+                }
             } else {
                 trim_memory();
                 event_loop.set_control_flow(ControlFlow::Wait);
@@ -981,13 +1266,22 @@ impl ApplicationHandler<UserEvent> for App {
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
         self.on_user_event(event);
+        self.flush_pending(event_loop);
+        if self.close_requested {
+            event_loop.exit();
+        }
+    }
+
+    // Después de cada tanda de eventos: se abren las ventanas hijas que se hayan pedido.
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        self.flush_pending(event_loop);
         if self.close_requested {
             event_loop.exit();
         }
     }
 
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.window.is_some() {
+        if self.main.is_some() {
             return;
         }
         // Ventana sin bordes ni barra de Windows: la barra de título la dibuja Velin (igual que en la versión en C#).
@@ -1025,29 +1319,40 @@ impl ApplicationHandler<UserEvent> for App {
         // Para escribir con métodos de entrada (por ejemplo japonés o chino) y recibir el texto ya compuesto.
         window.set_ime_allowed(true);
         window.request_redraw();
-        self.window = Some(window);
+        self.main = Some(Win { window, surface, force_full: true, mouse: (0.0, 0.0), text_cursor: false });
         self.context = Some(context);
-        self.surface = Some(surface);
     }
 
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        let is_main = self.main.as_ref().map_or(false, |m| m.window.id() == id);
         match event {
-            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::CloseRequested => {
+                if is_main {
+                    event_loop.exit();
+                } else {
+                    self.close_top_child();
+                }
+            }
             WindowEvent::RedrawRequested => {
-                self.redraw();
+                self.redraw_window(id);
                 // Después de dibujar: si hay una caja de texto con el foco, el cursor parpadea; si no, y nadie toca nada por
                 // 2 segundos, se recorta la memoria.
-                let blinking = match (self.dialog.as_ref(), self.settings_screen.as_ref()) {
-                    (Some(d), _) => d.wants_blink(),
-                    (None, Some(s)) => s.wants_blink(),
-                    _ => false,
-                };
+                let blinking = self.children.last().map_or(false, |c| c.kind.wants_blink());
                 let delay = if blinking { BLINK } else { IDLE_TRIM };
                 event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now() + delay));
             }
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
-                self.force_full = true;
-                self.request_redraw();
+                if is_main {
+                    self.mark_main_full();
+                } else if let Some(c) = self.children.iter_mut().find(|c| c.win.window.id() == id) {
+                    c.win.force_full = true;
+                }
+                if let Some(m) = self.main.as_ref().filter(|m| m.window.id() == id) {
+                    m.window.request_redraw();
+                }
+                if let Some(c) = self.children.iter().find(|c| c.win.window.id() == id) {
+                    c.win.window.request_redraw();
+                }
             }
             WindowEvent::ModifiersChanged(m) => {
                 let state = m.state();
@@ -1060,106 +1365,13 @@ impl ApplicationHandler<UserEvent> for App {
                     }
                 }
             }
-            WindowEvent::Ime(Ime::Commit(text)) => {
-                self.on_key(Key::Char(text));
-            }
-            WindowEvent::CursorMoved { position, .. } => {
-                self.mouse = self.to_logical(position.x, position.y);
-                let (x, y) = self.mouse;
-                let scale = self.scale();
-                if let Some(d) = self.dialog.as_mut() {
-                    {
-                        let mut ctx = TextCtx { text: &mut self.text, fonts: self.fonts, scale, clipboard: &mut self.clipboard };
-                        d.mouse_move(&mut ctx, x, y);
-                    }
-                    let want_text = d.wants_text_cursor(x, y);
-                    if want_text != self.text_cursor {
-                        self.text_cursor = want_text;
-                        if let Some(w) = &self.window {
-                            w.set_cursor(if want_text { CursorIcon::Text } else { CursorIcon::Default });
-                        }
-                    }
-                } else if let Some(s) = self.settings_screen.as_mut() {
-                    {
-                        let mut ctx = TextCtx { text: &mut self.text, fonts: self.fonts, scale, clipboard: &mut self.clipboard };
-                        s.mouse_move(&mut ctx, x, y);
-                    }
-                    // El cursor del mouse cambia a una "I" sobre las cajas de texto.
-                    let want_text = s.wants_text_cursor(x, y);
-                    if want_text != self.text_cursor {
-                        self.text_cursor = want_text;
-                        if let Some(w) = &self.window {
-                            w.set_cursor(if want_text { CursorIcon::Text } else { CursorIcon::Default });
-                        }
-                    }
-                } else {
-                    let events = {
-                        let mut ctx = TextCtx { text: &mut self.text, fonts: self.fonts, scale, clipboard: &mut self.clipboard };
-                        self.screen.mouse_move(&mut ctx, x, y)
-                    };
-                    self.handle_main_events(events);
-                }
-                self.redraw_if_damaged();
-            }
-            WindowEvent::CursorLeft { .. } => {
-                let scale = self.scale();
-                if let Some(d) = self.dialog.as_mut() {
-                    let mut ctx = TextCtx { text: &mut self.text, fonts: self.fonts, scale, clipboard: &mut self.clipboard };
-                    d.mouse_leave(&mut ctx);
-                } else if let Some(s) = self.settings_screen.as_mut() {
-                    let mut ctx = TextCtx { text: &mut self.text, fonts: self.fonts, scale, clipboard: &mut self.clipboard };
-                    s.mouse_leave(&mut ctx);
-                } else {
-                    let mut ctx = TextCtx { text: &mut self.text, fonts: self.fonts, scale, clipboard: &mut self.clipboard };
-                    self.screen.mouse_leave(&mut ctx);
-                }
-                self.redraw_if_damaged();
-            }
+            WindowEvent::Ime(Ime::Commit(text)) => self.on_key(Key::Char(text)),
+            WindowEvent::CursorMoved { position, .. } => self.on_cursor_moved(id, position.x, position.y),
+            WindowEvent::CursorLeft { .. } => self.on_cursor_left(id),
             WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {
-                let (x, y) = self.mouse;
-                let scale = self.scale();
-                let now = self.now_ms();
-                let mods = self.mods;
-                if self.dialog.is_some() {
-                    let events = {
-                        let d = self.dialog.as_mut().expect("hay una ventanita");
-                        match state {
-                            ElementState::Pressed => {
-                                let mut ctx = TextCtx { text: &mut self.text, fonts: self.fonts, scale, clipboard: &mut self.clipboard };
-                                d.mouse_down(&mut ctx, x, y, mods, now)
-                            }
-                            ElementState::Released => d.mouse_up(x, y),
-                        }
-                    };
-                    self.handle_dialog_events(events);
-                    self.redraw_if_damaged();
-                } else if self.settings_screen.is_some() {
-                    let events = {
-                        let s = self.settings_screen.as_mut().expect("hay una pantalla de Ajustes");
-                        match state {
-                            ElementState::Pressed => {
-                                let mut ctx = TextCtx { text: &mut self.text, fonts: self.fonts, scale, clipboard: &mut self.clipboard };
-                                s.mouse_down(&mut ctx, x, y, mods, now)
-                            }
-                            ElementState::Released => s.mouse_up(x, y),
-                        }
-                    };
-                    self.handle_settings_events(events);
-                    self.redraw_if_damaged();
-                } else {
-                    let events = match state {
-                        ElementState::Pressed => {
-                            let mut ctx = TextCtx { text: &mut self.text, fonts: self.fonts, scale, clipboard: &mut self.clipboard };
-                            self.screen.mouse_down(&mut ctx, x, y, mods, now)
-                        }
-                        ElementState::Released => self.screen.mouse_up(x, y),
-                    };
-                    self.handle_main_events(events);
-                    if self.close_requested {
-                        event_loop.exit();
-                        return;
-                    }
-                    self.redraw_if_damaged();
+                self.on_mouse_button(id, state);
+                if self.close_requested {
+                    event_loop.exit();
                 }
             }
             WindowEvent::MouseWheel { delta, .. } => {
@@ -1167,25 +1379,11 @@ impl ApplicationHandler<UserEvent> for App {
                     MouseScrollDelta::LineDelta(_, y) => y,
                     MouseScrollDelta::PixelDelta(p) => p.y as f32 / 40.0,
                 };
-                let (x, y) = self.mouse;
-                match (self.dialog.as_mut(), self.settings_screen.as_mut()) {
-                    (Some(d), _) => {
-                        d.wheel(x, y, lines);
-                        self.redraw_if_damaged();
-                    }
-                    (None, Some(s)) => {
-                        s.wheel(x, y, lines);
-                        self.redraw_if_damaged();
-                    }
-                    (None, None) => {
-                        if self.screen.wheel(x, y, lines) {
-                            self.request_redraw();
-                        }
-                    }
-                }
+                self.on_wheel(id, lines);
             }
             _ => {}
         }
+        self.flush_pending(event_loop);
     }
 }
 
