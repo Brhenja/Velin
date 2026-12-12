@@ -8,19 +8,20 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use proto_propio::screen::{Action, MainEvent, MainScreen, Texts, WINDOW_HEIGHT, WINDOW_WIDTH};
+use proto_propio::accounts_screen::{AccountsEvent, AccountsScreen, ACCOUNTS_SIZE};
 use proto_propio::dialogs::{DialogEvent, DialogScreen};
 use proto_propio::settings_screen::{SettingsEvent, SettingsScreen, SETTINGS_HEIGHT};
-use velin_core::models::{AppSettings, Instance, ThemeDefinition};
-use velin_core::services::account_manager::AccountManager;
+use velin_core::models::{Account, AppSettings, Instance, ThemeDefinition};
+use velin_core::services::account_manager::{default_after_adding, AccountManager};
 use velin_core::services::cancel::CancelToken;
 use velin_core::services::game_launcher::Launcher;
 use velin_core::services::http::HttpClient;
 use velin_core::services::language::{self, LanguageInfo, Localization};
-use velin_core::services::microsoft_auth::MicrosoftAuth;
+use velin_core::services::microsoft_auth::{DeviceCodeInfo, MicrosoftAuth, MicrosoftAuthResult};
 use velin_core::services::loader_versions::LoaderVersionsApi;
 use velin_core::services::minecraft_downloader::{MinecraftDownloader, Reporter};
 use velin_core::services::paths::Paths;
-use velin_core::services::{font_choices, instance_view, instances, settings, themes, time_util};
+use velin_core::services::{file_downloader, font_choices, instance_view, instances, settings, themes, time_util};
 use velin_ui::{Canvas, Clipboard, Color, Key, Modifiers, Rect, RgbaImage, TextCtx, TextEngine, UiFonts, UiTheme};
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition};
@@ -169,6 +170,10 @@ enum UserEvent {
     Manifest(Result<Vec<(String, String)>, String>),
     /// Llegaron las versiones de un loader para una versión de Minecraft (vacía si no hay o falló).
     LoaderVersions { mc: String, loader: String, versions: Vec<String> },
+    /// Microsoft mandó el código para iniciar sesión (o falló al pedirlo).
+    DeviceCode(Result<DeviceCodeInfo, String>),
+    /// Terminó el inicio de sesión de Microsoft (o se canceló / falló).
+    MicrosoftLogin(Result<MicrosoftAuthResult, String>),
 }
 
 /// El idioma del sistema (por ejemplo "es-AR"), para elegir uno cuando el de `settings.json` no se puede usar.
@@ -295,11 +300,13 @@ struct Win {
 /// El contenido de una ventana hija (Ajustes o una ventanita).
 enum ChildKind {
     Settings(SettingsScreen),
+    Accounts(AccountsScreen),
     Dialog(DialogScreen),
 }
 
 enum ChildEvent {
     Settings(SettingsEvent),
+    Accounts(AccountsEvent),
     Dialog(DialogEvent),
 }
 
@@ -312,6 +319,7 @@ struct Child {
 /// Ventanas que hay que abrir apenas se pueda (hace falta el bucle de eventos para crearlas).
 enum Pending {
     Settings,
+    Accounts,
     Dialog(DialogScreen),
 }
 
@@ -319,6 +327,7 @@ impl ChildKind {
     fn size(&self) -> (f32, f32) {
         match self {
             ChildKind::Settings(_) => (WINDOW_WIDTH, SETTINGS_HEIGHT),
+            ChildKind::Accounts(_) => ACCOUNTS_SIZE,
             ChildKind::Dialog(d) => d.size(),
         }
     }
@@ -326,6 +335,7 @@ impl ChildKind {
     fn has_damage(&self) -> bool {
         match self {
             ChildKind::Settings(s) => s.has_damage(),
+            ChildKind::Accounts(a) => a.has_damage(),
             ChildKind::Dialog(d) => d.has_damage(),
         }
     }
@@ -333,6 +343,7 @@ impl ChildKind {
     fn take_damage(&mut self) -> Option<Rect> {
         match self {
             ChildKind::Settings(s) => s.take_damage(),
+            ChildKind::Accounts(a) => a.take_damage(),
             ChildKind::Dialog(d) => d.take_damage(),
         }
     }
@@ -340,6 +351,7 @@ impl ChildKind {
     fn draw(&self, canvas: &mut Canvas, text: &mut TextEngine, fonts: UiFonts, region: Option<Rect>) {
         match self {
             ChildKind::Settings(s) => s.draw(canvas, text, fonts, region),
+            ChildKind::Accounts(a) => a.draw(canvas, text, fonts, region),
             ChildKind::Dialog(d) => d.draw(canvas, text, fonts, region),
         }
     }
@@ -347,6 +359,7 @@ impl ChildKind {
     fn mouse_move(&mut self, ctx: &mut TextCtx, x: f32, y: f32) {
         match self {
             ChildKind::Settings(s) => s.mouse_move(ctx, x, y),
+            ChildKind::Accounts(a) => a.mouse_move(ctx, x, y),
             ChildKind::Dialog(d) => d.mouse_move(ctx, x, y),
         }
     }
@@ -354,6 +367,7 @@ impl ChildKind {
     fn mouse_leave(&mut self, ctx: &mut TextCtx) {
         match self {
             ChildKind::Settings(s) => s.mouse_leave(ctx),
+            ChildKind::Accounts(a) => a.mouse_leave(ctx),
             ChildKind::Dialog(d) => d.mouse_leave(ctx),
         }
     }
@@ -361,6 +375,7 @@ impl ChildKind {
     fn mouse_down(&mut self, ctx: &mut TextCtx, x: f32, y: f32, mods: Modifiers, now: u64) -> Vec<ChildEvent> {
         match self {
             ChildKind::Settings(s) => s.mouse_down(ctx, x, y, mods, now).into_iter().map(ChildEvent::Settings).collect(),
+            ChildKind::Accounts(a) => a.mouse_down(ctx, x, y, mods, now).into_iter().map(ChildEvent::Accounts).collect(),
             ChildKind::Dialog(d) => d.mouse_down(ctx, x, y, mods, now).into_iter().map(ChildEvent::Dialog).collect(),
         }
     }
@@ -368,6 +383,7 @@ impl ChildKind {
     fn mouse_up(&mut self, x: f32, y: f32) -> Vec<ChildEvent> {
         match self {
             ChildKind::Settings(s) => s.mouse_up(x, y).into_iter().map(ChildEvent::Settings).collect(),
+            ChildKind::Accounts(a) => a.mouse_up(x, y).into_iter().map(ChildEvent::Accounts).collect(),
             ChildKind::Dialog(d) => d.mouse_up(x, y).into_iter().map(ChildEvent::Dialog).collect(),
         }
     }
@@ -375,6 +391,7 @@ impl ChildKind {
     fn wheel(&mut self, x: f32, y: f32, lines: f32) -> bool {
         match self {
             ChildKind::Settings(s) => s.wheel(x, y, lines),
+            ChildKind::Accounts(a) => a.wheel(x, y, lines),
             ChildKind::Dialog(d) => d.wheel(x, y, lines),
         }
     }
@@ -382,6 +399,7 @@ impl ChildKind {
     fn key(&mut self, ctx: &mut TextCtx, key: &Key, mods: Modifiers) -> Vec<ChildEvent> {
         match self {
             ChildKind::Settings(s) => s.key(ctx, key, mods).into_iter().map(ChildEvent::Settings).collect(),
+            ChildKind::Accounts(a) => a.key(ctx, key, mods).into_iter().map(ChildEvent::Accounts).collect(),
             ChildKind::Dialog(d) => d.key(ctx, key, mods).into_iter().map(ChildEvent::Dialog).collect(),
         }
     }
@@ -389,6 +407,7 @@ impl ChildKind {
     fn tick_caret(&mut self) -> bool {
         match self {
             ChildKind::Settings(s) => s.tick_caret(),
+            ChildKind::Accounts(a) => a.tick_caret(),
             ChildKind::Dialog(d) => d.tick_caret(),
         }
     }
@@ -396,6 +415,7 @@ impl ChildKind {
     fn wants_blink(&self) -> bool {
         match self {
             ChildKind::Settings(s) => s.wants_blink(),
+            ChildKind::Accounts(a) => a.wants_blink(),
             ChildKind::Dialog(d) => d.wants_blink(),
         }
     }
@@ -403,6 +423,7 @@ impl ChildKind {
     fn wants_text_cursor(&self, x: f32, y: f32) -> bool {
         match self {
             ChildKind::Settings(s) => s.wants_text_cursor(x, y),
+            ChildKind::Accounts(a) => a.wants_text_cursor(x, y),
             ChildKind::Dialog(d) => d.wants_text_cursor(x, y),
         }
     }
@@ -475,6 +496,8 @@ struct App {
     playing: bool,
     /// Se apretó la X de la barra de título de la ventana principal.
     close_requested: bool,
+    /// Para cortar el inicio de sesión de Microsoft que está esperando (si lo hay).
+    login_cancel: Option<CancelToken>,
 }
 
 impl App {
@@ -520,6 +543,7 @@ impl App {
             cancel_requested: false,
             playing: false,
             close_requested: false,
+            login_cancel: None,
         };
         let group = app.app_settings.group_filter.clone();
         app.reload_instances(None, Some(group));
@@ -704,6 +728,52 @@ impl App {
                 let events = self.dialog_mut().map(|d| d.set_loader_versions(&mc, &loader, versions)).unwrap_or_default();
                 self.handle_dialog_events(events);
             }
+            UserEvent::DeviceCode(Ok(info)) => {
+                let dialog = DialogScreen::device_code(
+                    self.ui_theme.clone(),
+                    &self.loc.t("dc_title"),
+                    &self.loc.t("dc_intro"),
+                    &info.verification_uri,
+                    &info.user_code,
+                    &self.loc.t("dc_waiting"),
+                    &self.loc.t("btn_open_page"),
+                    &self.loc.t("btn_cancel"),
+                );
+                self.open_dialog(dialog);
+                // Como en el C#: se abre la página de Microsoft sola.
+                open_target(&info.verification_uri);
+            }
+            UserEvent::DeviceCode(Err(error)) => {
+                self.login_cancel = None;
+                self.accounts_message(&error);
+            }
+            UserEvent::MicrosoftLogin(result) => {
+                self.login_cancel = None;
+                let device_windows: Vec<WindowId> = self.children.iter().filter(|c| matches!(&c.kind, ChildKind::Dialog(d) if d.is_device_code())).map(|c| c.win.window.id()).collect();
+                for id in device_windows {
+                    self.close_child(id);
+                }
+                match result {
+                    Ok(auth_result) => {
+                        let manager = AccountManager::new(self.paths.clone());
+                        match manager.add_or_update_microsoft(&auth_result) {
+                            Ok(account) => {
+                                self.make_default_if_better(&manager, &account);
+                                self.refresh_accounts();
+                                let message = self.loc.tf("acc_added", &[account.username.as_str()]);
+                                self.accounts_message(&message);
+                            }
+                            Err(e) => self.accounts_message(&e),
+                        }
+                    }
+                    Err(e) => {
+                        // Cerrar la ventana del código cancela a propósito: eso no es un error.
+                        if e != file_downloader::CANCELLED {
+                            self.accounts_message(&e);
+                        }
+                    }
+                }
+            }
             UserEvent::Message(text) => self.screen.set_status(text),
             UserEvent::Percent(value) => self.screen.set_progress(Some(value)),
             UserEvent::Warning(text) => self.screen.set_status(format!("¡Atención! {text}")),
@@ -777,6 +847,7 @@ impl App {
                     self.reload_instances(keep, Some(name));
                 }
                 MainEvent::Action(Action::Settings) => self.open_settings(),
+                MainEvent::Action(Action::Accounts) => self.open_accounts(),
                 MainEvent::Action(Action::Add) => self.open_new_instance(),
                 MainEvent::Action(Action::Remove) => self.ask_delete_instance(),
                 MainEvent::Action(Action::Cancel) => {
@@ -794,7 +865,6 @@ impl App {
                 MainEvent::Action(action) => {
                     // Esto todavía no está en la 2.0: se dice claro en vez de no hacer nada.
                     let hint = match action {
-                        Action::Accounts => "Las cuentas en pantalla todavía no están. Por ahora: velin-cli cuenta-microsoft o cuenta-offline <nombre>",
                         _ => "Esa parte todavía no está en Velin 2.0.",
                     };
                     self.screen.set_status(hint);
@@ -886,9 +956,10 @@ impl App {
         }
     }
 
+    /// La ventanita de "Nueva instancia" (a ella van las respuestas de internet).
     fn dialog_mut(&mut self) -> Option<&mut DialogScreen> {
         self.children.iter_mut().find_map(|c| match &mut c.kind {
-            ChildKind::Dialog(d) => Some(d),
+            ChildKind::Dialog(d) if d.is_new_instance() => Some(d),
             _ => None,
         })
     }
@@ -955,13 +1026,17 @@ impl App {
             let pending = self.pending.remove(0);
             let (kind, title) = match pending {
                 Pending::Settings => (ChildKind::Settings(self.build_settings_screen(&self.app_settings.clone(), &self.loc)), self.loc.t("settings_title")),
+                Pending::Accounts => {
+                    let (accounts, default_id) = self.accounts_data();
+                    (ChildKind::Accounts(AccountsScreen::new(self.ui_theme.clone(), &self.loc, accounts, &default_id)), self.loc.t("acc_title"))
+                }
                 Pending::Dialog(d) => (ChildKind::Dialog(d), "Velin".to_string()),
             };
             self.open_child(event_loop, kind, &title);
         }
     }
 
-    /// Abre una ventana hija centrada sobre la principal. Mientras esté abierta, la principal no recibe nada (como una ventana modal).
+    /// Abre una ventana hija centrada sobre la principal. La principal sigue usable: se pueden tener abiertas varias a la vez.
     fn open_child(&mut self, event_loop: &ActiveEventLoop, kind: ChildKind, title: &str) {
         let (w, h) = kind.size();
         let Some(main) = self.main.as_ref() else { return };
@@ -995,35 +1070,45 @@ impl App {
             render(&mut win, None, |canvas, region| kind.draw(canvas, text, *fonts, region));
         }
         reveal(&win.window);
-        self.set_main_enabled(false);
         win.window.focus_window();
         self.children.push(Child { win, kind });
     }
 
-    /// Habilita o deshabilita la entrada de la ventana principal (en Windows, de verdad; en el resto se ignora el mouse y el teclado).
-    fn set_main_enabled(&self, enabled: bool) {
-        #[cfg(windows)]
-        {
-            if let Some(m) = &self.main {
-                m.window.set_enable(enabled);
+    /// Si ya hay una ventana hija de ese tipo, le da el foco y devuelve `true` (así no se abren dos iguales).
+    fn focus_existing(&self, same_kind: impl Fn(&ChildKind) -> bool) -> bool {
+        match self.children.iter().find(|c| same_kind(&c.kind)) {
+            Some(c) => {
+                c.win.window.focus_window();
+                true
             }
-        }
-        #[cfg(not(windows))]
-        {
-            let _ = enabled;
+            None => false,
         }
     }
 
-    /// Cierra la ventana hija de arriba y le devuelve el foco a la de abajo.
-    fn close_top_child(&mut self) {
-        if self.children.is_empty() {
-            return;
+    fn drag_child(&self, id: WindowId) {
+        if let Some(c) = self.children.iter().find(|c| c.win.window.id() == id) {
+            let _ = c.win.window.drag_window();
         }
-        // La principal se vuelve a habilitar ANTES de destruir la hija: si no, Windows puede mandarla al fondo.
-        if self.children.len() == 1 {
-            self.set_main_enabled(true);
+    }
+
+    fn minimize_all(&self) {
+        if let Some(w) = self.main_window() {
+            w.set_minimized(true);
         }
-        self.children.pop();
+    }
+
+    /// Cierra una ventana hija y le devuelve el foco a la que quedó abajo.
+    fn close_child(&mut self, id: WindowId) {
+        let Some(index) = self.children.iter().position(|c| c.win.window.id() == id) else { return };
+        // Si era el código de Microsoft, se corta el inicio de sesión que estaba esperando.
+        if let ChildKind::Dialog(d) = &self.children[index].kind {
+            if d.is_device_code() {
+                if let Some(token) = self.login_cancel.take() {
+                    token.cancel();
+                }
+            }
+        }
+        self.children.remove(index);
         match self.children.last() {
             Some(c) => c.win.window.focus_window(),
             None => {
@@ -1039,27 +1124,20 @@ impl App {
     // ───────── Ajustes ─────────
 
     fn open_settings(&mut self) {
-        if self.children.is_empty() && self.pending.is_empty() {
-            self.pending.push(Pending::Settings);
+        if self.focus_existing(|k| matches!(k, ChildKind::Settings(_))) || self.pending.iter().any(|p| matches!(p, Pending::Settings)) {
+            return;
         }
+        self.pending.push(Pending::Settings);
     }
 
     /// Reacciona a lo que pasó en la ventana de Ajustes.
-    fn handle_settings_events(&mut self, events: Vec<SettingsEvent>) {
+    fn handle_settings_events(&mut self, id: WindowId, events: Vec<SettingsEvent>) {
         for event in events {
             match event {
-                SettingsEvent::DragWindow => {
-                    if let Some(c) = self.children.last() {
-                        let _ = c.win.window.drag_window();
-                    }
-                }
-                SettingsEvent::Minimize => {
-                    if let Some(w) = self.main_window() {
-                        w.set_minimized(true);
-                    }
-                }
+                SettingsEvent::DragWindow => self.drag_child(id),
+                SettingsEvent::Minimize => self.minimize_all(),
                 SettingsEvent::Close => {
-                    self.close_top_child();
+                    self.close_child(id);
                     return;
                 }
                 SettingsEvent::OpenUrl(url) => open_target(&url),
@@ -1095,13 +1173,16 @@ impl App {
                         child.win.force_full = true;
                     }
                 }
-                SettingsEvent::Save => self.save_settings(),
+                SettingsEvent::Save => {
+                    self.save_settings(id);
+                    return;
+                }
             }
         }
     }
 
     /// Guarda los ajustes y los aplica en el acto: idioma, tema y estilo de la ventana (nueva o legacy), sin reiniciar.
-    fn save_settings(&mut self) {
+    fn save_settings(&mut self, id: WindowId) {
         let base = self.app_settings.clone();
         let collected = match self.settings_mut() {
             Some(s) => s.collect(&base),
@@ -1123,7 +1204,7 @@ impl App {
                 let code = language::effective_code(&self.app_settings.language, &self.languages, system_culture().as_deref());
                 self.loc = Localization::load(Some(&code), &self.paths.built_in_lang_dir(), &self.paths.user_lang_dir());
                 self.ui_theme = self.theme_named(&self.app_settings.theme_name.clone());
-                self.close_top_child();
+                self.close_child(id);
                 self.rebuild_screen();
                 let message = self.loc.t("settings_saved");
                 self.screen.set_status(message);
@@ -1137,40 +1218,186 @@ impl App {
         }
     }
 
-    // ───────── Ventanitas (Nueva instancia, confirmaciones) ─────────
+    // ───────── Cuentas ─────────
+
+    fn open_accounts(&mut self) {
+        if self.focus_existing(|k| matches!(k, ChildKind::Accounts(_))) || self.pending.iter().any(|p| matches!(p, Pending::Accounts)) {
+            return;
+        }
+        self.pending.push(Pending::Accounts);
+    }
+
+    fn accounts_data(&self) -> (Vec<Account>, String) {
+        (AccountManager::new(self.paths.clone()).load_all(), self.app_settings.default_account_id.clone())
+    }
+
+    /// Vuelve a leer las cuentas del disco y actualiza la ventana de Cuentas (si está abierta) y el "Cuenta: ..." de la principal.
+    fn refresh_accounts(&mut self) {
+        let (accounts, default_id) = self.accounts_data();
+        for c in &mut self.children {
+            if let ChildKind::Accounts(a) = &mut c.kind {
+                a.set_accounts(accounts.clone(), &default_id);
+            }
+        }
+        self.update_account_label();
+    }
+
+    fn accounts_message(&mut self, text: &str) {
+        for c in &mut self.children {
+            if let ChildKind::Accounts(a) = &mut c.kind {
+                a.set_message(text);
+            }
+        }
+    }
+
+    /// Si la cuenta recién agregada conviene como predeterminada (ver `default_after_adding`), la deja así y lo guarda.
+    fn make_default_if_better(&mut self, manager: &AccountManager, account: &Account) {
+        let all = manager.load_all();
+        if let Some(id) = default_after_adding(&self.app_settings.default_account_id, &all, account) {
+            self.app_settings.default_account_id = id;
+            let _ = settings::save(&self.paths, &self.app_settings);
+        }
+    }
+
+    fn handle_accounts_events(&mut self, id: WindowId, events: Vec<AccountsEvent>) {
+        for event in events {
+            match event {
+                AccountsEvent::DragWindow => self.drag_child(id),
+                AccountsEvent::Minimize => self.minimize_all(),
+                AccountsEvent::Close => {
+                    self.close_child(id);
+                    return;
+                }
+                AccountsEvent::AddOffline => {
+                    self.accounts_message("");
+                    let dialog = DialogScreen::prompt(
+                        self.ui_theme.clone(),
+                        &self.loc.t("acc_add_offline"),
+                        &self.loc.t("acc_offline_prompt"),
+                        "",
+                        &self.loc.t("btn_ok"),
+                        &self.loc.t("btn_cancel"),
+                        "offline_name",
+                    );
+                    self.open_dialog(dialog);
+                }
+                AccountsEvent::AddMicrosoft => self.start_microsoft_login(),
+                AccountsEvent::Remove(account_id) => {
+                    let manager = AccountManager::new(self.paths.clone());
+                    if let Some(account) = manager.get(&account_id) {
+                        let message = self.loc.tf("acc_confirm_remove", &[account.display().as_str()]);
+                        let dialog = DialogScreen::confirm(self.ui_theme.clone(), &self.loc.t("acc_title"), &message, &self.loc.t("acc_remove"), &self.loc.t("btn_cancel"), &format!("remove_account:{account_id}"));
+                        self.open_dialog(dialog);
+                    }
+                }
+                AccountsEvent::MakeDefault(account_id) => {
+                    self.app_settings.default_account_id = account_id;
+                    let _ = settings::save(&self.paths, &self.app_settings);
+                    self.refresh_accounts();
+                }
+            }
+        }
+    }
+
+    /// Agrega una cuenta offline (3 a 16 letras, números o guion bajo, como el C#).
+    fn add_offline_account(&mut self, name: &str) {
+        let valid = (3..=16).contains(&name.chars().count()) && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+        if !valid {
+            let message = self.loc.t("acc_invalid_name");
+            self.accounts_message(&message);
+            return;
+        }
+        let manager = AccountManager::new(self.paths.clone());
+        match manager.add_offline(name) {
+            Ok(account) => {
+                self.make_default_if_better(&manager, &account);
+                self.refresh_accounts();
+                let message = self.loc.tf("acc_added", &[account.username.as_str()]);
+                self.accounts_message(&message);
+            }
+            Err(e) => self.accounts_message(&e),
+        }
+    }
+
+    fn remove_account(&mut self, account_id: &str) {
+        let manager = AccountManager::new(self.paths.clone());
+        if let Err(e) = manager.remove(account_id) {
+            self.accounts_message(&e);
+            return;
+        }
+        if self.app_settings.default_account_id == account_id {
+            self.app_settings.default_account_id = String::new();
+            let _ = settings::save(&self.paths, &self.app_settings);
+        }
+        self.refresh_accounts();
+    }
+
+    /// Pide el código a Microsoft en otro hilo y espera (en ese mismo hilo) a que el usuario inicie sesión en el navegador.
+    fn start_microsoft_login(&mut self) {
+        if self.login_cancel.is_some() {
+            return;
+        }
+        self.accounts_message("");
+        let cancel = CancelToken::new();
+        self.login_cancel = Some(cancel.clone());
+        let proxy = Mutex::new(self.proxy.clone());
+        let auth = MicrosoftAuth::new(HttpClient::from_settings(&self.app_settings), &MicrosoftAuth::resolve_client_id(&self.app_settings.microsoft_client_id));
+        std::thread::spawn(move || {
+            let send = |event: UserEvent| {
+                if let Ok(p) = proxy.lock() {
+                    let _ = p.send_event(event);
+                }
+            };
+            match auth.start_device_flow() {
+                Ok(info) => {
+                    send(UserEvent::DeviceCode(Ok(info.clone())));
+                    let result = auth.complete_device_flow(&info, &cancel);
+                    send(UserEvent::MicrosoftLogin(result));
+                }
+                Err(e) => send(UserEvent::DeviceCode(Err(e))),
+            }
+        });
+    }
+
+    // ───────── Ventanitas (Nueva instancia, confirmaciones, pedidos de texto) ─────────
 
     fn open_dialog(&mut self, dialog: DialogScreen) {
+        if dialog.is_new_instance() && (self.focus_existing(|k| matches!(k, ChildKind::Dialog(d) if d.is_new_instance())) || self.pending.iter().any(|p| matches!(p, Pending::Dialog(d) if d.is_new_instance()))) {
+            return;
+        }
         self.pending.push(Pending::Dialog(dialog));
     }
 
-    fn handle_dialog_events(&mut self, events: Vec<DialogEvent>) {
+    fn handle_dialog_events(&mut self, id: WindowId, events: Vec<DialogEvent>) {
         for event in events {
             match event {
-                DialogEvent::DragWindow => {
-                    if let Some(c) = self.children.last() {
-                        let _ = c.win.window.drag_window();
-                    }
-                }
-                DialogEvent::Minimize => {
-                    if let Some(w) = self.main_window() {
-                        w.set_minimized(true);
-                    }
-                }
+                DialogEvent::DragWindow => self.drag_child(id),
+                DialogEvent::Minimize => self.minimize_all(),
                 DialogEvent::Close => {
-                    self.close_top_child();
+                    self.close_child(id);
                     return;
                 }
+                DialogEvent::OpenUrl(url) => open_target(&url),
                 DialogEvent::NeedLoaderVersions { mc, loader } => self.fetch_loader_versions(mc, loader),
                 DialogEvent::Created(name) => {
-                    self.close_top_child();
+                    self.close_child(id);
                     self.reload_instances(Some(name), None);
                     self.screen.set_status("");
                     return;
                 }
+                DialogEvent::Prompted { tag, value } => {
+                    self.close_child(id);
+                    if tag == "offline_name" {
+                        self.add_offline_account(&value);
+                    }
+                    return;
+                }
                 DialogEvent::Confirmed(tag) => {
-                    self.close_top_child();
+                    self.close_child(id);
                     if let Some(name) = tag.strip_prefix("delete:") {
                         self.delete_instance(name);
+                    } else if let Some(account_id) = tag.strip_prefix("remove_account:") {
+                        self.remove_account(account_id);
                     }
                     return;
                 }
@@ -1178,26 +1405,27 @@ impl App {
         }
     }
 
-    fn handle_child_events(&mut self, events: Vec<ChildEvent>) {
+    fn handle_child_events(&mut self, id: WindowId, events: Vec<ChildEvent>) {
         for event in events {
             match event {
-                ChildEvent::Settings(e) => self.handle_settings_events(vec![e]),
-                ChildEvent::Dialog(e) => self.handle_dialog_events(vec![e]),
+                ChildEvent::Settings(e) => self.handle_settings_events(id, vec![e]),
+                ChildEvent::Accounts(e) => self.handle_accounts_events(id, vec![e]),
+                ChildEvent::Dialog(e) => self.handle_dialog_events(id, vec![e]),
             }
         }
     }
 
     // ───────── Teclado y dibujo ─────────
 
-    fn on_key(&mut self, key: Key) {
+    fn on_key(&mut self, id: WindowId, key: Key) {
         let mods = self.mods;
-        if let Some(i) = self.children.len().checked_sub(1) {
+        if let Some(i) = self.children.iter().position(|c| c.win.window.id() == id) {
             let scale = self.children[i].win.window.scale_factor() as f32;
             let events = {
                 let mut ctx = TextCtx { text: &mut self.text, fonts: self.fonts, scale, clipboard: &mut self.clipboard };
                 self.children[i].kind.key(&mut ctx, &key, mods)
             };
-            self.handle_child_events(events);
+            self.handle_child_events(id, events);
         } else {
             let scale = self.main.as_ref().map(|m| m.window.scale_factor() as f32).unwrap_or(1.0);
             let events = {
@@ -1242,7 +1470,7 @@ impl App {
                 child.win.text_cursor = want_text;
                 child.win.window.set_cursor(if want_text { CursorIcon::Text } else { CursorIcon::Default });
             }
-        } else if self.children.is_empty() && self.main.as_ref().map_or(false, |m| m.window.id() == id) {
+        } else if self.main.as_ref().map_or(false, |m| m.window.id() == id) {
             let scale = self.main.as_ref().map(|m| m.window.scale_factor() as f32).unwrap_or(1.0);
             let (x, y) = (px as f32 / scale, py as f32 / scale);
             if let Some(m) = self.main.as_mut() {
@@ -1283,8 +1511,8 @@ impl App {
                 }
                 ElementState::Released => self.children[i].kind.mouse_up(x, y),
             };
-            self.handle_child_events(events);
-        } else if self.children.is_empty() && self.main.as_ref().map_or(false, |m| m.window.id() == id) {
+            self.handle_child_events(id, events);
+        } else if self.main.as_ref().map_or(false, |m| m.window.id() == id) {
             let scale = self.main.as_ref().map(|m| m.window.scale_factor() as f32).unwrap_or(1.0);
             let (x, y) = self.main.as_ref().map(|m| m.mouse).unwrap_or((0.0, 0.0));
             let events = match state {
@@ -1303,7 +1531,7 @@ impl App {
         if let Some(i) = self.children.iter().position(|c| c.win.window.id() == id) {
             let (x, y) = self.children[i].win.mouse;
             self.children[i].kind.wheel(x, y, lines);
-        } else if self.children.is_empty() && self.main.as_ref().map_or(false, |m| m.window.id() == id) {
+        } else if self.main.as_ref().map_or(false, |m| m.window.id() == id) {
             let (x, y) = self.main.as_ref().map(|m| m.mouse).unwrap_or((0.0, 0.0));
             self.screen.wheel(x, y, lines);
         }
@@ -1315,10 +1543,13 @@ impl ApplicationHandler<UserEvent> for App {
     // Cuando pasa el tiempo programado: hace parpadear el cursor de una caja de texto o, si nadie toca nada, devuelve la memoria.
     fn new_events(&mut self, event_loop: &ActiveEventLoop, cause: StartCause) {
         if let StartCause::ResumeTimeReached { .. } = cause {
-            let blinking = self.children.last_mut().map_or(false, |c| c.kind.tick_caret());
+            let mut blinking = false;
+            for c in &mut self.children {
+                blinking |= c.kind.tick_caret();
+            }
             if blinking {
                 self.redraw_if_damaged();
-                if let Some(c) = self.children.last() {
+                for c in &self.children {
                     c.win.window.request_redraw();
                 }
             } else {
@@ -1404,14 +1635,14 @@ impl ApplicationHandler<UserEvent> for App {
                 if is_main {
                     event_loop.exit();
                 } else {
-                    self.close_top_child();
+                    self.close_child(id);
                 }
             }
             WindowEvent::RedrawRequested => {
                 self.redraw_window(id);
                 // Después de dibujar: si hay una caja de texto con el foco, el cursor parpadea; si no, y nadie toca nada por
                 // 2 segundos, se recorta la memoria.
-                let blinking = self.children.last().map_or(false, |c| c.kind.wants_blink());
+                let blinking = self.children.iter().any(|c| c.kind.wants_blink());
                 let delay = if blinking { BLINK } else { IDLE_TRIM };
                 event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now() + delay));
             }
@@ -1435,11 +1666,11 @@ impl ApplicationHandler<UserEvent> for App {
             WindowEvent::KeyboardInput { event, .. } => {
                 if event.state == ElementState::Pressed {
                     if let Some(key) = translate_key(&event, self.mods) {
-                        self.on_key(key);
+                        self.on_key(id, key);
                     }
                 }
             }
-            WindowEvent::Ime(Ime::Commit(text)) => self.on_key(Key::Char(text)),
+            WindowEvent::Ime(Ime::Commit(text)) => self.on_key(id, Key::Char(text)),
             WindowEvent::CursorMoved { position, .. } => self.on_cursor_moved(id, position.x, position.y),
             WindowEvent::CursorLeft { .. } => self.on_cursor_left(id),
             WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {

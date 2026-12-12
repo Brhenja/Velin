@@ -18,6 +18,7 @@ use velin_ui::{
 
 pub const NEW_SIZE: (f32, f32) = (440.0, 515.0 + TOP);
 pub const CONFIRM_SIZE: (f32, f32) = (420.0, 150.0 + TOP);
+pub const DEVICE_CODE_SIZE: (f32, f32) = (440.0, 190.0 + TOP);
 
 const ID_NAME: &str = "name";
 const ID_MC: &str = "mc";
@@ -29,6 +30,8 @@ const ID_RAM: &str = "ram";
 const ID_USERNAME: &str = "username";
 const ID_OK: &str = "ok";
 const ID_CANCEL: &str = "cancel";
+const ID_PROMPT: &str = "prompt";
+const ID_OPEN: &str = "open";
 
 /// Los mod loaders que se consultan (en este orden), además de Vanilla.
 const LOADERS: [&str; 4] = ["Fabric", "Forge", "Quilt", "NeoForge"];
@@ -45,6 +48,10 @@ pub enum DialogEvent {
     Created(String),
     /// Se confirmó la pregunta; trae la etiqueta con la que se abrió (por ejemplo `delete:Mi mundo`).
     Confirmed(String),
+    /// Se aceptó un pedido de texto: la etiqueta con la que se abrió y lo que se escribió.
+    Prompted { tag: String, value: String },
+    /// Hay que abrir esta dirección en el navegador (el diálogo sigue abierto).
+    OpenUrl(String),
 }
 
 /// Los textos que usa "Nueva instancia" fuera de las etiquetas (avisos y la ayuda de RAM).
@@ -82,9 +89,19 @@ struct ConfirmState {
     tag: String,
 }
 
+struct PromptState {
+    tag: String,
+}
+
+struct DeviceCodeState {
+    url: String,
+}
+
 enum Kind {
     New(Box<NewState>),
     Confirm(ConfirmState),
+    Prompt(PromptState),
+    DeviceCode(DeviceCodeState),
 }
 
 pub struct DialogScreen {
@@ -119,6 +136,46 @@ impl DialogScreen {
             size: CONFIRM_SIZE,
             kind: Kind::Confirm(ConfirmState { tag: tag.to_string() }),
         }
+    }
+
+    /// Un pedido de texto con "aceptar" y "cancelar". Al aceptar vuelve `DialogEvent::Prompted` con `tag` y lo escrito.
+    pub fn prompt(theme: velin_ui::UiTheme, title: &str, message: &str, initial: &str, accept: &str, cancel: &str, tag: &str) -> DialogScreen {
+        let mut form = Form::new(theme);
+        form.add_text(r(16.0, 14.0, 388.0, 40.0), message, 13.0, false, false, true);
+        form.add(ID_PROMPT, Control::Text(TextBox::new(r(16.0, 58.0, 388.0, 24.0), initial)));
+        form.add(ID_OK, Control::Button(Button::new(r(200.0, 104.0, 100.0, 32.0), accept, ButtonStyle::Normal).with_font_size(13.0)));
+        form.add(ID_CANCEL, Control::Button(Button::new(r(308.0, 104.0, 100.0, 32.0), cancel, ButtonStyle::Normal).with_font_size(13.0)));
+        DialogScreen {
+            form,
+            title: TitleBar::new(title, CONFIRM_SIZE.0, Some(RgbaImage::velin_icon())),
+            size: CONFIRM_SIZE,
+            kind: Kind::Prompt(PromptState { tag: tag.to_string() }),
+        }
+    }
+
+    /// El código de inicio de sesión de Microsoft: lo que hay que escribir en la página, un botón para abrirla y Cancelar.
+    #[allow(clippy::too_many_arguments)]
+    pub fn device_code(theme: velin_ui::UiTheme, title: &str, intro: &str, url: &str, code: &str, waiting: &str, open_label: &str, cancel: &str) -> DialogScreen {
+        let mut form = Form::new(theme);
+        form.add_text(r(16.0, 14.0, 408.0, 44.0), intro, 13.0, false, false, true);
+        form.add_text(r(16.0, 60.0, 408.0, 40.0), code, 28.0, false, true, false);
+        form.add(ID_OPEN, Control::Button(Button::new(r(16.0, 108.0, 190.0, 32.0), open_label, ButtonStyle::Normal).with_font_size(13.0)));
+        form.add(ID_CANCEL, Control::Button(Button::new(r(324.0, 108.0, 100.0, 32.0), cancel, ButtonStyle::Normal).with_font_size(13.0)));
+        form.add_text(r(16.0, 154.0, 408.0, 20.0), waiting, 11.0, true, false, false);
+        DialogScreen {
+            form,
+            title: TitleBar::new(title, DEVICE_CODE_SIZE.0, Some(RgbaImage::velin_icon())),
+            size: DEVICE_CODE_SIZE,
+            kind: Kind::DeviceCode(DeviceCodeState { url: url.to_string() }),
+        }
+    }
+
+    pub fn is_new_instance(&self) -> bool {
+        matches!(self.kind, Kind::New(_))
+    }
+
+    pub fn is_device_code(&self) -> bool {
+        matches!(self.kind, Kind::DeviceCode(_))
     }
 
     // ───────── Nueva instancia ─────────
@@ -464,13 +521,22 @@ impl DialogScreen {
                     if id == ID_CANCEL {
                         out.push(DialogEvent::Close);
                     } else if id == ID_OK {
-                        let confirm_tag = match &self.kind {
-                            Kind::Confirm(c) => Some(c.tag.clone()),
-                            Kind::New(_) => None,
+                        let answer = match &self.kind {
+                            Kind::Confirm(c) => Some(DialogEvent::Confirmed(c.tag.clone())),
+                            Kind::Prompt(p) => Some(DialogEvent::Prompted { tag: p.tag.clone(), value: self.form.text_of(ID_PROMPT).unwrap_or_default().trim().to_string() }),
+                            Kind::New(_) | Kind::DeviceCode(_) => None,
                         };
-                        match confirm_tag {
-                            Some(tag) => out.push(DialogEvent::Confirmed(tag)),
-                            None => out.extend(self.try_create()),
+                        match answer {
+                            Some(event) => out.push(event),
+                            None => {
+                                if matches!(self.kind, Kind::New(_)) {
+                                    out.extend(self.try_create());
+                                }
+                            }
+                        }
+                    } else if id == ID_OPEN {
+                        if let Kind::DeviceCode(d) = &self.kind {
+                            out.push(DialogEvent::OpenUrl(d.url.clone()));
                         }
                     }
                 }
@@ -673,6 +739,46 @@ mod tests {
         // La barra de título: arrastrar, minimizar y la "x" (que cierra).
         assert_eq!(d.mouse_down(&mut env.ctx(), 100.0, 10.0, Modifiers::NONE, 0), vec![DialogEvent::DragWindow]);
         assert_eq!(env.click(&mut d, 400.0, 10.0), vec![DialogEvent::Close]);
+    }
+
+    #[test]
+    fn el_pedido_de_texto_devuelve_lo_escrito() {
+        let mut env = env();
+        let mut d = DialogScreen::prompt(UiTheme::default(), "Velin", "Nombre:", "Notch", "Aceptar", "Cancelar", "offline_name");
+        assert_eq!(d.size(), CONFIRM_SIZE);
+        d.form.set_text(ID_PROMPT, "  Alex_1 ");
+        assert_eq!(env.click(&mut d, 250.0, 104.0 + TOP + 16.0), vec![DialogEvent::Prompted { tag: "offline_name".to_string(), value: "Alex_1".to_string() }]);
+        assert_eq!(env.click(&mut d, 358.0, 104.0 + TOP + 16.0), vec![DialogEvent::Close]);
+        assert_eq!(d.key(&mut env.ctx(), &Key::Escape, Modifiers::NONE), vec![DialogEvent::Close]);
+        // Enter dentro de la caja acepta.
+        let mut fresh = DialogScreen::prompt(UiTheme::default(), "Velin", "Nombre:", "Steve", "Aceptar", "Cancelar", "t");
+        env.click(&mut fresh, 100.0, 58.0 + TOP + 12.0);
+        assert_eq!(fresh.key(&mut env.ctx(), &Key::Enter, Modifiers::NONE), vec![DialogEvent::Prompted { tag: "t".to_string(), value: "Steve".to_string() }]);
+    }
+
+    #[test]
+    fn el_codigo_de_microsoft_abre_la_pagina_sin_cerrarse_y_se_puede_cancelar() {
+        let mut env = env();
+        let mut d = DialogScreen::device_code(UiTheme::default(), "Microsoft", "Abrí la página y escribí el código", "https://www.microsoft.com/link", "ABCD-EFGH", "Esperando...", "Abrir la página", "Cancelar");
+        assert!(d.is_device_code() && !d.is_new_instance());
+        assert_eq!(d.size(), DEVICE_CODE_SIZE);
+        assert_eq!(env.click(&mut d, 100.0, 108.0 + TOP + 16.0), vec![DialogEvent::OpenUrl("https://www.microsoft.com/link".to_string())]);
+        // Sigue abierto: Enter no hace nada y Cancelar lo cierra.
+        assert!(d.key(&mut env.ctx(), &Key::Enter, Modifiers::NONE).is_empty());
+        assert_eq!(env.click(&mut d, 370.0, 108.0 + TOP + 16.0), vec![DialogEvent::Close]);
+        // Se dibuja (con el código grande) y el parcial es igual al completo.
+        let (w, h) = (d.size().0 as usize, d.size().1 as usize);
+        let mut full = vec![0u32; w * h];
+        {
+            let mut c = Canvas::new(&mut full, w, h, 1.0);
+            d.draw(&mut c, &mut env.text, env.fonts, None);
+        }
+        let mut again = full.clone();
+        {
+            let mut c = Canvas::new(&mut again, w, h, 1.0);
+            d.draw(&mut c, &mut env.text, env.fonts, Some(Rect::new(0.0, 80.0, w as f32, 100.0)));
+        }
+        assert!(again == full);
     }
 
     #[test]
