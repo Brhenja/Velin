@@ -31,7 +31,7 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy}
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::{CursorIcon, Icon, Window, WindowId};
 #[cfg(windows)]
-use winit::platform::windows::{WindowAttributesExtWindows, WindowExtWindows};
+use winit::platform::windows::WindowAttributesExtWindows;
 
 /// Colores del tema (los mismos .json que usa la versión en C#) pasados al formato de la interfaz propia.
 fn ui_theme(theme: &ThemeDefinition) -> UiTheme {
@@ -721,12 +721,18 @@ impl App {
     fn on_user_event(&mut self, event: UserEvent) {
         match event {
             UserEvent::Manifest(result) => {
+                let id = self.new_instance_window();
                 let events = self.dialog_mut().map(|d| d.set_manifest(result)).unwrap_or_default();
-                self.handle_dialog_events(events);
+                if let Some(id) = id {
+                    self.handle_dialog_events(id, events);
+                }
             }
             UserEvent::LoaderVersions { mc, loader, versions } => {
+                let id = self.new_instance_window();
                 let events = self.dialog_mut().map(|d| d.set_loader_versions(&mc, &loader, versions)).unwrap_or_default();
-                self.handle_dialog_events(events);
+                if let Some(id) = id {
+                    self.handle_dialog_events(id, events);
+                }
             }
             UserEvent::DeviceCode(Ok(info)) => {
                 let dialog = DialogScreen::device_code(
@@ -954,6 +960,11 @@ impl App {
         if let Some(m) = self.main.as_mut() {
             m.force_full = true;
         }
+    }
+
+    /// La ventana de "Nueva instancia" (si está abierta).
+    fn new_instance_window(&self) -> Option<WindowId> {
+        self.children.iter().find(|c| matches!(&c.kind, ChildKind::Dialog(d) if d.is_new_instance())).map(|c| c.win.window.id())
     }
 
     /// La ventanita de "Nueva instancia" (a ella van las respuestas de internet).
