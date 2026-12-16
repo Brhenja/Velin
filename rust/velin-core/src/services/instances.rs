@@ -1,4 +1,5 @@
 use std::fs;
+use std::path::Path;
 
 use super::paths::Paths;
 use crate::models::Instance;
@@ -35,6 +36,71 @@ pub fn delete(paths: &Paths, instance: &Instance) -> Result<(), String> {
         return Ok(());
     }
     fs::remove_dir_all(&dir).map_err(|e| format!("No se pudo borrar la instancia \"{}\": {e}", instance.name))
+}
+
+/// Copia una carpeta entera (con subcarpetas). Los vínculos simbólicos se saltean.
+fn copy_dir_all(from: &Path, to: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(to)?;
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        let target = to.join(entry.file_name());
+        if kind.is_dir() {
+            copy_dir_all(&entry.path(), &target)?;
+        } else if kind.is_file() {
+            fs::copy(entry.path(), &target)?;
+        }
+    }
+    Ok(())
+}
+
+/// Revisa que `name` sirva como nombre nuevo de instancia: válido y que no exista ya otra con ese nombre.
+fn check_new_name(paths: &Paths, name: &str) -> Result<String, String> {
+    let name = name.trim().to_string();
+    if name.is_empty() {
+        return Err("Escribí un nombre.".to_string());
+    }
+    if !is_valid_name(&name) {
+        return Err("Ese nombre no es válido para una carpeta de Windows.".to_string());
+    }
+    if exists(paths, &name) {
+        return Err("Ya existe una instancia con ese nombre.".to_string());
+    }
+    Ok(name)
+}
+
+/// Le cambia el nombre a una instancia (se renombra su carpeta). Devuelve la instancia con el nombre nuevo.
+pub fn rename(paths: &Paths, instance: &Instance, new_name: &str) -> Result<Instance, String> {
+    let new_name = new_name.trim().to_string();
+    // Solo cambiar mayúsculas (por ejemplo "mundo" -> "Mundo") es válido aunque Windows diga que "ya existe".
+    if new_name == instance.name {
+        return Ok(instance.clone());
+    }
+    let only_case = new_name.eq_ignore_ascii_case(&instance.name);
+    let new_name = if only_case && is_valid_name(&new_name) { new_name } else { check_new_name(paths, &new_name)? };
+    let from = instance.instance_dir(paths);
+    let to = paths.instances_dir().join(&new_name);
+    fs::rename(&from, &to).map_err(|e| format!("No se pudo renombrar la instancia: {e}"))?;
+    let mut renamed = Instance::load(&to).unwrap_or_else(|| instance.clone());
+    renamed.name = new_name;
+    renamed.save(paths).map_err(|e| format!("No se pudo guardar la instancia: {e}"))?;
+    Ok(renamed)
+}
+
+/// Hace una copia completa de la instancia (mods, mundos, opciones) con otro nombre. La copia arranca sin horas jugadas.
+pub fn duplicate(paths: &Paths, instance: &Instance, new_name: &str) -> Result<Instance, String> {
+    let new_name = check_new_name(paths, new_name)?;
+    let to = paths.instances_dir().join(&new_name);
+    if let Err(e) = copy_dir_all(&instance.instance_dir(paths), &to) {
+        let _ = fs::remove_dir_all(&to); // no se deja una copia a medias
+        return Err(format!("No se pudo duplicar la instancia: {e}"));
+    }
+    let mut copy = Instance::load(&to).unwrap_or_else(|| instance.clone());
+    copy.name = new_name;
+    copy.total_play_seconds = 0;
+    copy.last_played_utc = None;
+    copy.save(paths).map_err(|e| format!("No se pudo guardar la copia: {e}"))?;
+    Ok(copy)
 }
 
 pub fn exists(paths: &Paths, name: &str) -> bool {
@@ -188,5 +254,56 @@ mod tests {
         }
         assert!(paths.instances_dir().exists());
         assert!(exists(&paths, "Mundo B"));
+    }
+
+    #[test]
+    fn renombra_la_carpeta_y_el_nombre() {
+        let paths = Paths::new(crate::services::test_util::temp_dir("instancia-renombrar"));
+        let a = Instance { name: "Viejo".to_string(), mc_version: "1.21.1".to_string(), ram_mb: 3072, ..Instance::default() };
+        a.save(&paths).unwrap();
+        fs::create_dir_all(a.instance_dir(&paths).join(".minecraft").join("mods")).unwrap();
+        fs::write(a.instance_dir(&paths).join(".minecraft").join("mods").join("m.jar"), b"x").unwrap();
+        Instance { name: "Otra".to_string(), ..Instance::default() }.save(&paths).unwrap();
+
+        let b = rename(&paths, &a, "  Nuevo  ").unwrap();
+        assert_eq!((b.name.as_str(), b.mc_version.as_str(), b.ram_mb), ("Nuevo", "1.21.1", 3072));
+        assert!(!exists(&paths, "Viejo") && exists(&paths, "Nuevo"));
+        assert!(b.instance_dir(&paths).join(".minecraft").join("mods").join("m.jar").exists(), "lo de adentro viaja con la carpeta");
+        assert_eq!(load_all(&paths).iter().filter(|i| i.name == "Nuevo").count(), 1);
+        // Mismo nombre: no hace nada. Nombre ocupado o inválido: error y no se mueve nada.
+        assert_eq!(rename(&paths, &b, "Nuevo").unwrap().name, "Nuevo");
+        assert!(rename(&paths, &b, "Otra").is_err());
+        assert!(rename(&paths, &b, "a/b").is_err());
+        assert!(rename(&paths, &b, "   ").is_err());
+        assert!(exists(&paths, "Nuevo"));
+        // Cambiar solo las mayúsculas se puede.
+        assert_eq!(rename(&paths, &b, "NUEVO").unwrap().name, "NUEVO");
+    }
+
+    #[test]
+    fn duplica_todo_y_la_copia_arranca_sin_horas_jugadas() {
+        let paths = Paths::new(crate::services::test_util::temp_dir("instancia-duplicar"));
+        let a = Instance {
+            name: "Original".to_string(),
+            mc_version: "1.20.1".to_string(),
+            total_play_seconds: 7200,
+            last_played_utc: Some("2026-12-01T10:00:00Z".to_string()),
+            ..Instance::default()
+        };
+        a.save(&paths).unwrap();
+        let world = a.instance_dir(&paths).join(".minecraft").join("saves").join("w1");
+        fs::create_dir_all(&world).unwrap();
+        fs::write(world.join("level.dat"), b"datos").unwrap();
+
+        let copy = duplicate(&paths, &a, "Copia").unwrap();
+        assert_eq!((copy.name.as_str(), copy.mc_version.as_str(), copy.total_play_seconds, copy.last_played_utc.clone()), ("Copia", "1.20.1", 0, None));
+        assert_eq!(fs::read(copy.instance_dir(&paths).join(".minecraft").join("saves").join("w1").join("level.dat")).unwrap(), b"datos");
+        // El original no cambió.
+        let original = load_all(&paths).into_iter().find(|i| i.name == "Original").unwrap();
+        assert_eq!((original.total_play_seconds, original.last_played_utc.as_deref()), (7200, Some("2026-12-01T10:00:00Z")));
+        assert!(duplicate(&paths, &a, "Copia").is_err(), "ya existe");
+        assert!(duplicate(&paths, &a, "x/y").is_err());
+        assert!(duplicate(&paths, &a, "").is_err());
+        assert_eq!(load_all(&paths).len(), 2);
     }
 }

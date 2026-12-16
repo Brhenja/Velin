@@ -70,9 +70,9 @@ mod tests {
             fs::copy(&path, themes_dir.join(path.file_name().unwrap())).unwrap();
         }
         let all = load_all(&paths);
-        assert_eq!(all.len(), 4);
+        assert_eq!(all.len(), 5);
         let names: Vec<&str> = all.iter().map(|t| t.name.as_str()).collect();
-        assert!(names.contains(&"Black & White (oscuro)") && names.contains(&"Flash (arcade)"));
+        assert!(names.contains(&"Black & White (oscuro)") && names.contains(&"Flash (arcade)") && names.contains(&"Future (moderno)"));
 
         // Todos los colores de todos los temas son "#RRGGBB" válidos.
         for t in &all {

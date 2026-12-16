@@ -40,6 +40,12 @@ pub struct AppSettings {
     pub global_jvm_args: String,
     /// Prioridad del proceso del juego: "normal" (por defecto), "above" o "high". Solo la usa Velin 2.0 (en Windows).
     pub game_priority: String,
+    /// Sonido del clic: "" = el que trae Velin; si no, la ruta de un .wav elegido por el usuario. Solo lo usa Velin 2.0.
+    pub click_sound_path: String,
+    /// Volumen del clic, de 0 a 100. Solo lo usa Velin 2.0.
+    pub click_volume: i32,
+    /// Animaciones suaves de la interfaz (fundidos, cambios de color). Solo lo usa Velin 2.0.
+    pub animations: bool,
     pub default_content_source: String,
 
     // --- Novedades 1.2.0 ---
@@ -71,6 +77,9 @@ impl Default for AppSettings {
             microsoft_client_id: String::new(),
             default_account_id: String::new(),
             game_priority: "normal".into(),
+            click_sound_path: String::new(),
+            click_volume: 80,
+            animations: true,
             keep_launcher_open: false,
             group_filter: String::new(),
             graal_vm_enabled: false,
@@ -138,6 +147,9 @@ impl AppSettings {
         flag("UseOptimizedFlags", &mut s.use_optimized_flags);
         text("GlobalJvmArgs", &mut s.global_jvm_args);
         text("GamePriority", &mut s.game_priority);
+        text("ClickSoundPath", &mut s.click_sound_path);
+        number("ClickVolume", &mut s.click_volume);
+        flag("Animations", &mut s.animations);
         text("DefaultContentSource", &mut s.default_content_source);
         flag("CheckUpdatesOnStart", &mut s.check_updates_on_start);
         text("LastUpdateCheckUtc", &mut s.last_update_check_utc);

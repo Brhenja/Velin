@@ -1,0 +1,17 @@
+{
+  "Name": "Future (moderno)",
+  "BgDark": "#0E0B09",
+  "BgLight": "#22160F",
+  "ControlBg": "#17110E",
+  "ControlText": "#F4EADF",
+  "InputBg": "#211914",
+  "InputText": "#FFFFFF",
+  "Accent": "#FF9F43",
+  "ButtonTextOnAccent": "#1A0F05",
+  "TitleBarBg": "#070504",
+  "TitleBarText": "#F4EADF",
+  "ProgressBarColor": "#FFB45E",
+  "ButtonGradientTop": "#33261D",
+  "ButtonGradientBottom": "#1F1610",
+  "UseMedievalFont": false
+}

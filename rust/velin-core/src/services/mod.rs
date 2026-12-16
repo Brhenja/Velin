@@ -31,6 +31,7 @@ pub mod platform;
 pub mod process_priority;
 pub mod secret_protector;
 pub mod settings;
+pub mod sound;
 pub mod system_info;
 pub mod themes;
 pub mod time_util;

@@ -92,3 +92,13 @@ Todavía sin pantalla: crear/borrar instancias, mods, modpacks, contenido, vault
 ## Slint
 
 `proto-slint` se descartó (peso y licencia): ya no está en el workspace ni se compila en Actions.
+
+## Estado al 16-dic-2026
+
+La referencia completa está en `docs/HANDOFF.md` (sección "Velin 2.0 (Rust)"). Resumen:
+
+- [x] Núcleo: instancias, descargas, Java, lanzamiento, cuentas offline y Microsoft, ajustes, temas, idiomas.
+- [x] Interfaz propia: ventana principal (estilos New y Legacy), Ajustes de 7 secciones, Nueva instancia, Cuentas, confirmaciones; ventanas hijas no modales.
+- [x] Núcleo del sonido de clic (`sound.rs`), renombrar y duplicar instancias (`instances.rs`), tema `future.json` base.
+- [ ] Menú del clic derecho, UI del sonido, rediseño de Ajustes, animaciones, tema Future completo.
+- [ ] Mods, Contenido, Modpacks, opciones de lanzamiento, copias de seguridad, importar, Vault, Información, actualizaciones, Java opcional, skins, Linux, instalador.
