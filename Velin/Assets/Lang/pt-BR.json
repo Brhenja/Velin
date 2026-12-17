@@ -454,5 +454,8 @@
   "snd_click2": "Clique 2",
   "snd_saved": "Seus sons",
   "snd_reset": "Restaurar",
-  "snd_volume": "Volume: {0}%"
+  "snd_volume": "Volume: {0}%",
+  "nav_advanced": "Avançado",
+  "settings_search": "Buscar ajuste...",
+  "settings_no_results": "Nenhum ajuste encontrado."
 }

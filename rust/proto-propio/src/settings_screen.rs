@@ -42,6 +42,8 @@ pub const ID_SOUND_FILE: &str = "sound_file";
 pub const ID_SOUND_RESET: &str = "sound_reset";
 
 const SECTION_SOUND: usize = 4;
+pub const ID_SOUND_DELETE: &str = "sound_delete";
+const ID_SEARCH: &str = "search";
 const DEFAULT_VOLUME: i32 = 80;
 pub const ID_PROXY: &str = "proxy";
 pub const ID_OPEN_DATA: &str = "open_data";
@@ -61,6 +63,43 @@ const PANEL_X: f32 = 176.0;
 const SECTION_KEYS: [&str; 7] = ["nav_general", "nav_game", "nav_java", "nav_content", "nav_sound", "nav_network", "nav_about"];
 const SECTION_NETWORK: usize = 5;
 const SECTION_ABOUT: usize = 6;
+/// Filas de la barra izquierda: la sección que abre cada una (`None` = el título "Avanzado").
+const NAV: [Option<usize>; 8] = [Some(0), Some(1), Some(3), Some(4), None, Some(2), Some(5), Some(6)];
+
+/// Lo que encuentra el buscador: clave del texto y sección donde está.
+const SEARCHABLE: [(&str, usize); 22] = [
+    ("lbl_language", 0), ("lbl_theme", 0), ("lbl_font", 0), ("lbl_ui_style", 0), ("chk_splash", 0), ("chk_check_updates", 0),
+    ("lbl_default_ram", 1), ("lbl_default_username", 1), ("chk_keep_open", 1), ("chk_confirm_delete", 1), ("chk_backup", 1),
+    ("lbl_default_source", 3), ("lbl_cf_key", 3), ("chk_windows_file_manager", 3),
+    ("chk_click", 4),
+    ("lbl_java_optional", 2), ("chk_optimized_flags", 2), ("lbl_global_jvm", 2),
+    ("lbl_proxy", 5), ("btn_open_data", 5), ("btn_clear_cache", 5),
+    ("btn_check_launcher_updates", 6),
+];
+
+/// Para buscar sin fijarse en mayúsculas ni acentos.
+fn fold(text: &str) -> String {
+    text.to_lowercase()
+        .chars()
+        .map(|c| match c {
+            'á' | 'à' | 'ä' | 'â' => 'a',
+            'é' | 'è' | 'ë' | 'ê' => 'e',
+            'í' | 'ì' | 'ï' | 'î' => 'i',
+            'ó' | 'ò' | 'ö' | 'ô' => 'o',
+            'ú' | 'ù' | 'ü' | 'û' => 'u',
+            other => other,
+        })
+        .collect()
+}
+
+fn search_box() -> Rect {
+    Rect::new(12.0, 12.0 + TOP, 150.0, 26.0)
+}
+
+fn results_area() -> Rect {
+    px(0.0, 0.0, 472.0, 448.0)
+}
+
 const SEMERU_MAJORS: [i32; 3] = [8, 17, 21];
 
 /// Lo que pasa en la pantalla de Ajustes y tiene que atender quien la maneja.
@@ -120,6 +159,13 @@ pub struct SettingsScreen {
     saved_label: String,
     saved_paths: Vec<String>,
     saved: ListView,
+    search: Form,
+    index: Vec<(String, usize)>,
+    /// La sección de cada resultado que se muestra.
+    found: Vec<usize>,
+    results: ListView,
+    search_hint: String,
+    no_results: String,
 }
 
 fn saved_area() -> Rect {
@@ -204,15 +250,8 @@ impl SettingsScreen {
         let style_index = if normalize_ui_style(Some(&settings.ui_style)) == UI_STYLE_LEGACY { 1 } else { 0 };
         g.add(ID_UI_STYLE, Control::Drop(Dropdown::new(px(0.0, 162.0, 220.0, 24.0), vec!["Velin New".to_string(), "Velin Legacy".to_string()], style_index)));
 
-        g.add_label(px(0.0, 198.0, 300.0, 20.0), &loc.t("lbl_default_username"), false);
-        let mut username = TextBox::new(px(0.0, 220.0, 200.0, 24.0), &settings.default_username);
-        username.editor.max_len = Some(16);
-        g.add(ID_USERNAME, Control::Text(username));
-
-        g.add(ID_SPLASH, check(px(0.0, 258.0, 460.0, 24.0), &loc.t("chk_splash"), settings.show_splash));
-        g.add(ID_CONFIRM_DELETE, check(px(0.0, 288.0, 460.0, 24.0), &loc.t("chk_confirm_delete"), settings.confirm_delete));
-        g.add(ID_KEEP_OPEN, check(px(0.0, 318.0, 460.0, 40.0), &loc.t("chk_keep_open"), settings.keep_launcher_open));
-        g.add(ID_CHECK_UPDATES, check(px(0.0, 364.0, 460.0, 24.0), &loc.t("chk_check_updates"), settings.check_updates_on_start));
+        g.add(ID_SPLASH, check(px(0.0, 206.0, 460.0, 24.0), &loc.t("chk_splash"), settings.show_splash));
+        g.add(ID_CHECK_UPDATES, check(px(0.0, 240.0, 460.0, 24.0), &loc.t("chk_check_updates"), settings.check_updates_on_start));
 
         // ───── Juego ─────
         let mut game = new_panel();
@@ -221,11 +260,13 @@ impl SettingsScreen {
         ram.filter = InputFilter::Digits;
         ram.editor.max_len = Some(5);
         game.add(ID_RAM, Control::Text(ram));
-        game.add(ID_OPT_FLAGS, check(px(0.0, 62.0, 460.0, 40.0), &loc.t("chk_optimized_flags"), settings.use_optimized_flags));
-        game.add_label(px(0.0, 108.0, 400.0, 20.0), &loc.t("lbl_global_jvm"), false);
-        game.add(ID_JVM_ARGS, Control::Text(TextBox::new(px(0.0, 130.0, 440.0, 24.0), &settings.global_jvm_args)));
-        game.add_text(px(0.0, 158.0, 456.0, 30.0), &loc.t("lbl_global_jvm_hint"), 11.0, true, false, true);
-        game.add(ID_BACKUP, check(px(0.0, 192.0, 460.0, 40.0), &loc.t("chk_backup"), settings.backup_worlds_enabled));
+        game.add_label(px(0.0, 62.0, 300.0, 20.0), &loc.t("lbl_default_username"), false);
+        let mut username = TextBox::new(px(0.0, 84.0, 200.0, 24.0), &settings.default_username);
+        username.editor.max_len = Some(16);
+        game.add(ID_USERNAME, Control::Text(username));
+        game.add(ID_KEEP_OPEN, check(px(0.0, 126.0, 460.0, 40.0), &loc.t("chk_keep_open"), settings.keep_launcher_open));
+        game.add(ID_CONFIRM_DELETE, check(px(0.0, 172.0, 460.0, 24.0), &loc.t("chk_confirm_delete"), settings.confirm_delete));
+        game.add(ID_BACKUP, check(px(0.0, 206.0, 460.0, 40.0), &loc.t("chk_backup"), settings.backup_worlds_enabled));
 
         // ───── Java opcionales (se instalan desde la versión en C#; acá todavía no) ─────
         let mut java = new_panel();
@@ -247,6 +288,11 @@ impl SettingsScreen {
         java.add(ID_SEMERU_ENABLED, Control::Check(semeru));
         java.add_text(px(0.0, 202.0, 456.0, 36.0), "Instalar o quitar estos Java desde Velin 2.0 todavía no está disponible; se hace desde la versión 1.x.", 11.0, true, false, true);
 
+        java.add(ID_OPT_FLAGS, check(px(0.0, 246.0, 460.0, 40.0), &loc.t("chk_optimized_flags"), settings.use_optimized_flags));
+        java.add_label(px(0.0, 292.0, 400.0, 20.0), &loc.t("lbl_global_jvm"), false);
+        java.add(ID_JVM_ARGS, Control::Text(TextBox::new(px(0.0, 314.0, 440.0, 24.0), &settings.global_jvm_args)));
+        java.add_text(px(0.0, 342.0, 456.0, 30.0), &loc.t("lbl_global_jvm_hint"), 11.0, true, false, true);
+
         // ───── Contenido ─────
         let mut content = new_panel();
         content.add_label(px(0.0, 0.0, 400.0, 20.0), &loc.t("lbl_default_source"), false);
@@ -265,6 +311,8 @@ impl SettingsScreen {
         sound.add(ID_SOUND_2, small(118.0, 58.0, 110.0, &loc.t("snd_click2")));
         sound.add(ID_SOUND_FILE, small(236.0, 58.0, 160.0, &loc.t("btn_browse")));
         sound.add(ID_SOUND_RESET, small(0.0, 96.0, 110.0, &loc.t("snd_reset")));
+
+        sound.add(ID_SOUND_DELETE, small(118.0, 96.0, 110.0, &loc.t("ctx_delete")));
 
         // ───── Red y datos ─────
         let mut network = new_panel();
@@ -287,10 +335,16 @@ impl SettingsScreen {
         base.add(ID_SAVE, Control::Button(Button::new(Rect::new(442.0, 492.0 + TOP, 100.0, 32.0), &loc.t("btn_save"), ButtonStyle::Normal).with_font_size(13.0)));
         base.add(ID_CANCEL, Control::Button(Button::new(Rect::new(548.0, 492.0 + TOP, 100.0, 32.0), &loc.t("btn_close"), ButtonStyle::Normal).with_font_size(13.0)));
 
-        let mut nav = ListView::new(Rect::new(12.0, 12.0 + TOP, 150.0, 470.0), SECTION_KEYS.iter().map(|k| loc.t(k)).collect());
+        let names = NAV.iter().map(|row| row.map_or_else(|| loc.t("nav_advanced"), |i| loc.t(SECTION_KEYS[i]))).collect();
+        let mut nav = ListView::new(Rect::new(12.0, 46.0 + TOP, 150.0, 436.0), names);
         nav.row_height = 30.0;
         nav.panel_style = true;
         nav.selected = Some(0);
+
+        let mut search = Form::new(base.theme.clone());
+        search.background = false;
+        search.add(ID_SEARCH, Control::Text(TextBox::new(search_box(), "")));
+        let index = SEARCHABLE.iter().map(|&(key, section)| (format!("{}  ·  {}", loc.t(key).trim_end_matches(':'), loc.t(SECTION_KEYS[section])), section)).collect();
 
         let paths = paths.clone();
         let cache_template = loc.t("lbl_cache_size");
@@ -315,6 +369,12 @@ impl SettingsScreen {
             sound_names: [loc.t("snd_click1"), loc.t("snd_click2")],
             volume_template: loc.t("snd_volume"),
             saved_label: loc.t("snd_saved"),
+            search,
+            index,
+            found: Vec::new(),
+            results: ListView::new(results_area(), Vec::new()),
+            search_hint: loc.t("settings_search"),
+            no_results: loc.t("settings_no_results"),
             saved_paths: Vec::new(),
             saved: ListView::new(saved_area(), Vec::new()),
         };
@@ -332,13 +392,70 @@ impl SettingsScreen {
     /// Muestra otra sección (le saca el foco a lo que tenía la anterior).
     pub fn select_section(&mut self, index: usize) {
         let index = index.min(self.panels.len() - 1);
+        self.clear_search();
         if index == self.section {
             return;
         }
         self.panels[self.section].blur(window_rect());
         self.section = index;
-        self.nav.selected = Some(index);
+        self.nav.selected = NAV.iter().position(|row| *row == Some(index));
         self.base.mark_all(window_rect());
+    }
+
+    // ───────── Buscador ─────────
+
+    fn query(&self) -> String {
+        self.search.text_of(ID_SEARCH).unwrap_or_default().trim().to_string()
+    }
+
+    fn searching(&self) -> bool {
+        !self.query().is_empty()
+    }
+
+    fn update_results(&mut self) {
+        let query = fold(&self.query());
+        let (names, found): (Vec<String>, Vec<usize>) = self.index.iter().filter(|(label, _)| !query.is_empty() && fold(label).contains(&query)).cloned().unzip();
+        let mut list = ListView::new(results_area(), names);
+        list.row_height = 30.0;
+        list.panel_style = true;
+        list.selected = None;
+        self.results = list;
+        self.found = found;
+        self.base.mark_all(window_rect());
+    }
+
+    fn clear_search(&mut self) {
+        if self.searching() {
+            self.search.set_text(ID_SEARCH, "");
+            self.update_results();
+        }
+        self.search.blur(window_rect());
+    }
+
+    /// La flecha arriba o abajo en la barra izquierda (saltea el título "Avanzado").
+    fn step_section(&mut self, down: bool) {
+        let order: Vec<usize> = NAV.iter().flatten().copied().collect();
+        let at = order.iter().position(|&i| i == self.section).unwrap_or(0);
+        let next = if down { (at + 1).min(order.len() - 1) } else { at.saturating_sub(1) };
+        self.select_section(order[next]);
+    }
+
+    fn draw_nav(&self, canvas: &mut Canvas, text: &mut TextEngine, fonts: UiFonts, theme: &UiTheme) {
+        let scale = canvas.scale();
+        for (row, target) in NAV.iter().enumerate() {
+            let r = Rect::new(self.nav.rect.x, self.nav.rect.y + row as f32 * self.nav.row_height, self.nav.rect.w, self.nav.row_height);
+            let selected = *target == Some(self.section);
+            if target.is_some() && (selected || self.nav.hovered == Some(row)) {
+                canvas.fill_rounded_rect(r.inset(1.0), 6.0, theme.accent.with_alpha(if selected { 0x38 } else { 0x1c }));
+            }
+            if selected {
+                canvas.fill_rounded_rect(Rect::new(r.x + 1.0, r.y + 6.0, 3.0, r.h - 12.0), 1.5, theme.accent);
+            }
+            let (size, color) = if target.is_some() { (13.0, theme.text) } else { (11.0, theme.text.mix(theme.bg, 0.45)) };
+            let label = text.ellipsize(fonts.ui, &self.nav.items[row], size, scale, r.w - 20.0);
+            let y = r.y + (r.h - text.line_height(fonts.ui, size, scale)) / 2.0;
+            text.draw(canvas, fonts.ui, &label, r.x + 12.0, y, size, color);
+        }
     }
 
     fn refresh_cache_text(&mut self) {
@@ -366,6 +483,22 @@ impl SettingsScreen {
         self.saved.selected = self.saved_paths.iter().position(|p| p == path);
         self.base.mark(px(0.0, 30.0, 456.0, 22.0));
         self.base.mark(saved_area().inset(-2.0));
+        // Solo se pueden borrar los sonidos guardados por Velin.
+        let deletable = self.saved.selected.is_some() && std::path::Path::new(path).starts_with(self.paths.data_dir().join("sounds"));
+        if let Some(b) = self.panels[SECTION_SOUND].button_mut(ID_SOUND_DELETE) {
+            b.enabled = deletable;
+            self.base.mark(px(0.0, 96.0, 240.0, 30.0));
+        }
+    }
+
+    fn delete_sound(&mut self) -> bool {
+        if std::fs::remove_file(&self.sound_path).is_err() {
+            return false;
+        }
+        self.sound_path.clear();
+        self.refresh_saved();
+        self.base.mark_all(window_rect());
+        true
     }
 
     /// Vuelve a leer los sonidos guardados (y suma el elegido si está en otro lado, por ejemplo de una versión anterior).
@@ -411,6 +544,7 @@ impl SettingsScreen {
     /// Cambia los colores de toda la pantalla en el acto (vista previa del tema elegido).
     pub fn set_theme(&mut self, theme: UiTheme) {
         self.base.theme = theme.clone();
+        self.search.theme = theme.clone();
         for panel in &mut self.panels {
             panel.theme = theme.clone();
         }
@@ -422,6 +556,7 @@ impl SettingsScreen {
     fn collect_inner(&self, base: &AppSettings, strict: bool) -> Result<AppSettings, String> {
         let g = &self.panels[0];
         let game = &self.panels[1];
+        let java = &self.panels[2];
         let content = &self.panels[3];
         let sound = &self.panels[4];
         let network = &self.panels[5];
@@ -437,18 +572,18 @@ impl SettingsScreen {
             s.ui_font = value.clone();
         }
         s.ui_style = if g.selected(ID_UI_STYLE) == Some(1) { UI_STYLE_LEGACY.to_string() } else { UI_STYLE_NEW.to_string() };
-        let username = g.text_of(ID_USERNAME).unwrap_or_default();
+        let username = game.text_of(ID_USERNAME).unwrap_or_default();
         s.default_username = if username.trim().is_empty() { "Player".to_string() } else { username.trim().to_string() };
         s.show_splash = g.checked(ID_SPLASH).unwrap_or(s.show_splash);
-        s.confirm_delete = g.checked(ID_CONFIRM_DELETE).unwrap_or(s.confirm_delete);
-        s.keep_launcher_open = g.checked(ID_KEEP_OPEN).unwrap_or(s.keep_launcher_open);
+        s.confirm_delete = game.checked(ID_CONFIRM_DELETE).unwrap_or(s.confirm_delete);
+        s.keep_launcher_open = game.checked(ID_KEEP_OPEN).unwrap_or(s.keep_launcher_open);
         s.check_updates_on_start = g.checked(ID_CHECK_UPDATES).unwrap_or(s.check_updates_on_start);
 
         if let Some(ram) = game.text_of(ID_RAM).and_then(|t| t.trim().parse::<i32>().ok()) {
             s.default_ram_mb = ram.clamp(MIN_RAM_MB, MAX_RAM_MB);
         }
-        s.use_optimized_flags = game.checked(ID_OPT_FLAGS).unwrap_or(s.use_optimized_flags);
-        s.global_jvm_args = game.text_of(ID_JVM_ARGS).unwrap_or_default().trim().to_string();
+        s.use_optimized_flags = java.checked(ID_OPT_FLAGS).unwrap_or(s.use_optimized_flags);
+        s.global_jvm_args = java.text_of(ID_JVM_ARGS).unwrap_or_default().trim().to_string();
         s.backup_worlds_enabled = game.checked(ID_BACKUP).unwrap_or(s.backup_worlds_enabled);
 
         s.default_content_source = if content.selected(ID_SOURCE) == Some(1) { "curseforge".to_string() } else { "modrinth".to_string() };
@@ -496,14 +631,11 @@ impl SettingsScreen {
     // ───────── Zona que cambió ─────────
 
     pub fn has_damage(&self) -> bool {
-        self.base.has_damage() || self.panels[self.section].has_damage()
+        self.base.has_damage() || self.search.has_damage() || self.panels[self.section].has_damage()
     }
 
     pub fn take_damage(&mut self) -> Option<Rect> {
-        match (self.base.take_damage(), self.panels[self.section].take_damage()) {
-            (Some(a), Some(b)) => Some(union(a, b)),
-            (a, b) => a.or(b),
-        }
+        [self.base.take_damage(), self.search.take_damage(), self.panels[self.section].take_damage()].into_iter().flatten().reduce(union)
     }
 
     pub fn mark_all(&mut self) {
@@ -515,15 +647,18 @@ impl SettingsScreen {
     }
 
     pub fn wants_blink(&self) -> bool {
-        self.panels[self.section].wants_blink()
+        self.search.wants_blink() || self.panels[self.section].wants_blink()
     }
 
     pub fn tick_caret(&mut self) -> bool {
+        if self.search.focus_id().is_some() {
+            return self.search.tick_caret();
+        }
         self.panels[self.section].tick_caret()
     }
 
     pub fn wants_text_cursor(&self, x: f32, y: f32) -> bool {
-        self.panels[self.section].wants_text_cursor(x, y)
+        self.search.wants_text_cursor(x, y) || (!self.searching() && self.panels[self.section].wants_text_cursor(x, y))
     }
 
     // ───────── Eventos ─────────
@@ -547,6 +682,11 @@ impl SettingsScreen {
                     ID_SOUND_2 => {
                         self.set_sound_path(SECOND_CLICK);
                         out.push(SettingsEvent::SoundChanged);
+                    }
+                    ID_SOUND_DELETE => {
+                        if self.delete_sound() {
+                            out.push(SettingsEvent::SoundChanged);
+                        }
                     }
                     ID_SOUND_FILE => out.push(SettingsEvent::ChooseSound),
                     ID_SOUND_RESET => {
@@ -588,6 +728,10 @@ impl SettingsScreen {
         for r in dirty {
             self.base.mark(r);
         }
+        if self.nav.set_hover(x, y) {
+            self.base.mark(self.nav.rect);
+        }
+        self.search.mouse_move(ctx, x, y);
         self.panels[self.section].mouse_move(ctx, x, y);
         self.base.mouse_move(ctx, x, y);
     }
@@ -610,11 +754,31 @@ impl SettingsScreen {
             return self.convert(events);
         }
 
-        // La lista de secciones.
+        // El buscador.
+        if search_box().contains(x, y) {
+            self.panels[self.section].blur(window_rect());
+            self.search.mouse_down(ctx, x, y, mods, now_ms);
+            return Vec::new();
+        }
+        if self.searching() && results_area().contains(x, y) {
+            if let Some(&section) = self.results.row_at(x, y).and_then(|row| self.found.get(row)) {
+                self.select_section(section);
+                self.base.mark_all(window_rect());
+            }
+            return Vec::new();
+        }
+        self.search.blur(window_rect());
+
+        // La barra izquierda.
         if let Some(row) = self.nav.row_at(x, y) {
-            self.select_section(row);
-            let r = self.nav.rect.inset(-2.0);
-            self.base.mark(r);
+            if let Some(section) = NAV.get(row).copied().flatten() {
+                self.select_section(section);
+            }
+            return Vec::new();
+        }
+
+        // Con resultados a la vista, las opciones de la sección están tapadas.
+        if self.searching() && panel_area().contains(x, y) {
             return Vec::new();
         }
 
@@ -665,6 +829,13 @@ impl SettingsScreen {
     }
 
     pub fn wheel(&mut self, x: f32, y: f32, lines: f32) -> bool {
+        if self.searching() {
+            let moved = self.results.wheel(lines);
+            if moved {
+                self.base.mark(results_area());
+            }
+            return moved;
+        }
         if self.panels[self.section].has_open_list() {
             self.panels[self.section].wheel(x, y, lines);
             return self.panels[self.section].has_damage();
@@ -677,6 +848,24 @@ impl SettingsScreen {
     }
 
     pub fn key(&mut self, ctx: &mut TextCtx, key: &Key, mods: Modifiers) -> Vec<SettingsEvent> {
+        if self.search.focus_id().is_some() {
+            match key {
+                Key::Escape => self.clear_search(),
+                Key::Enter => {
+                    if let Some(&section) = self.found.first() {
+                        self.select_section(section);
+                    }
+                }
+                _ => {
+                    let before = self.query();
+                    self.search.key(ctx, key, mods);
+                    if before != self.query() {
+                        self.update_results();
+                    }
+                }
+            }
+            return Vec::new();
+        }
         let panel_busy = self.panels[self.section].has_open_list() || self.panels[self.section].focus_id().is_some();
         if panel_busy {
             let events = self.panels[self.section].key(ctx, key, mods);
@@ -685,11 +874,11 @@ impl SettingsScreen {
         match key {
             // Con nada elegido, las flechas recorren las secciones (como la lista del C#).
             Key::Up => {
-                self.select_section(self.section.saturating_sub(1));
+                self.step_section(false);
                 Vec::new()
             }
             Key::Down => {
-                self.select_section(self.section + 1);
+                self.step_section(true);
                 Vec::new()
             }
             Key::Escape => vec![SettingsEvent::Close],
@@ -706,7 +895,7 @@ impl SettingsScreen {
     pub fn draw(&self, canvas: &mut Canvas, text: &mut TextEngine, fonts: UiFonts, region: Option<Rect>) {
         let theme = self.base.theme.clone();
         self.base.draw_with(canvas, text, fonts, region, |canvas, text| {
-            self.nav.draw(canvas, text, fonts, &theme);
+            self.draw_nav(canvas, text, fonts, &theme);
             self.title.draw(canvas, text, fonts, &theme);
             if !self.message.is_empty() {
                 let scale = canvas.scale();
@@ -714,6 +903,26 @@ impl SettingsScreen {
                 text.draw(canvas, fonts.plain, &shown, 12.0, 498.0 + TOP, 12.0, theme.accent);
             }
         });
+        self.search.draw_with(canvas, text, fonts, region, |_, _| {});
+        if self.query().is_empty() && self.search.focus_id().is_none() {
+            let at = search_box();
+            text.draw(canvas, fonts.plain, &self.search_hint, at.x + 8.0, at.y + 5.0, 12.0, theme.input_text.mix(theme.input_bg, 0.45));
+        }
+        if self.searching() {
+            if let Some(r) = region {
+                canvas.push_clip(r);
+            }
+            if self.found.is_empty() {
+                let at = results_area();
+                text.draw(canvas, fonts.plain, &self.no_results, at.x, at.y + 6.0, 13.0, theme.text);
+            } else {
+                self.results.draw(canvas, text, fonts, &theme);
+            }
+            if region.is_some() {
+                canvas.pop_clip();
+            }
+            return;
+        }
         // Las opciones de la sección, por encima de todo lo anterior (así sus listas desplegables tapan a Guardar y Cerrar).
         self.panels[self.section].draw_with(canvas, text, fonts, region, |canvas, text| {
             let scale = canvas.scale();
@@ -869,7 +1078,7 @@ mod tests {
         let mut s = fx.screen(&custom());
         assert_eq!(s.section(), 0);
         // Segunda fila de la lista (cada fila mide 30).
-        fx.click(&mut s, 80.0, 12.0 + TOP + 30.0 + 10.0);
+        fx.click(&mut s, 80.0, 46.0 + TOP + 30.0 + 10.0);
         assert_eq!(s.section(), 1);
         // En "Juego" el idioma (que es de General) ya no se puede tocar: ahí hay otro texto.
         let events = fx.click(&mut s, PANEL_X + 100.0, 12.0 + TOP + 34.0);
@@ -944,11 +1153,12 @@ mod tests {
         let mut fx = fixture();
         let base = AppSettings::default();
         let mut s = fx.screen(&base);
-        // Usuario: General, caja en (0, 220).
-        let user = px(0.0, 220.0, 200.0, 24.0);
+        // Usuario: sección Juego, caja en (0, 84).
+        s.select_section(1);
+        let user = px(0.0, 84.0, 200.0, 24.0);
         fx.click(&mut s, user.x + 10.0, user.y + 12.0);
-        assert_eq!(s.panels[0].focus_id(), Some(ID_USERNAME));
-        s.panels[0].set_text(ID_USERNAME, "");
+        assert_eq!(s.panels[1].focus_id(), Some(ID_USERNAME));
+        s.panels[1].set_text(ID_USERNAME, "");
         s.key(&mut fx.ctx(), &Key::Char("Alex".to_string()), Modifiers::NONE);
         // RAM: sección Juego, solo dígitos.
         s.select_section(1);
@@ -965,7 +1175,7 @@ mod tests {
         s.panels[1].set_text(ID_RAM, "10");
         assert_eq!(s.collect(&base).unwrap().default_ram_mb, MIN_RAM_MB);
         // Un usuario vacío vuelve a "Player"; una RAM vacía conserva la de antes.
-        s.panels[0].set_text(ID_USERNAME, "  ");
+        s.panels[1].set_text(ID_USERNAME, "  ");
         s.panels[1].set_text(ID_RAM, "");
         let saved = s.collect(&base).unwrap();
         assert_eq!((saved.default_username.as_str(), saved.default_ram_mb), ("Player", base.default_ram_mb));
@@ -1071,5 +1281,20 @@ mod tests {
         base.ui_font = String::new();
         let mut s = fx.screen(&base);
         assert_eq!(s.collect(&base).unwrap().ui_font, "");
+    }
+
+    #[test]
+    fn el_buscador_encuentra_sin_acentos_y_lleva_a_la_seccion() {
+        let mut fx = fixture();
+        let mut s = fx.screen(&custom());
+        let at = search_box();
+        fx.click(&mut s, at.x + 10.0, at.y + 10.0);
+        for letter in ["p", "r", "o", "x"] {
+            s.key(&mut fx.ctx(), &Key::Char(letter.to_string()), Modifiers::NONE);
+        }
+        assert_eq!(s.found, vec![SECTION_NETWORK]);
+        s.key(&mut fx.ctx(), &Key::Enter, Modifiers::NONE);
+        assert_eq!((s.section(), s.searching()), (SECTION_NETWORK, false));
+        assert_eq!(fold("Música"), "musica");
     }
 }

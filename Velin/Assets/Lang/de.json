@@ -454,5 +454,8 @@
   "snd_click2": "Klick 2",
   "snd_saved": "Deine Sounds",
   "snd_reset": "Zurücksetzen",
-  "snd_volume": "Lautstärke: {0} %"
+  "snd_volume": "Lautstärke: {0} %",
+  "nav_advanced": "Erweitert",
+  "settings_search": "Einstellung suchen...",
+  "settings_no_results": "Keine passende Einstellung."
 }

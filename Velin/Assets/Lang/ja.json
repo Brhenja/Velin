@@ -454,5 +454,8 @@
   "snd_click2": "クリック 2",
   "snd_saved": "保存した音",
   "snd_reset": "リセット",
-  "snd_volume": "音量: {0}%"
+  "snd_volume": "音量: {0}%",
+  "nav_advanced": "詳細",
+  "settings_search": "設定を検索...",
+  "settings_no_results": "該当する設定はありません。"
 }

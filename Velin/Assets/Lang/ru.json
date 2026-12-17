@@ -454,5 +454,8 @@
   "snd_click2": "Щелчок 2",
   "snd_saved": "Ваши звуки",
   "snd_reset": "Сбросить",
-  "snd_volume": "Громкость: {0} %"
+  "snd_volume": "Громкость: {0} %",
+  "nav_advanced": "Дополнительно",
+  "settings_search": "Поиск настроек...",
+  "settings_no_results": "Ничего не найдено."
 }

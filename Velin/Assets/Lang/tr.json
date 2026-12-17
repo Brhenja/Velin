@@ -454,5 +454,8 @@
   "snd_click2": "Tık 2",
   "snd_saved": "Seslerin",
   "snd_reset": "Sıfırla",
-  "snd_volume": "Ses düzeyi: %{0}"
+  "snd_volume": "Ses düzeyi: %{0}",
+  "nav_advanced": "Gelişmiş",
+  "settings_search": "Ayar ara...",
+  "settings_no_results": "Eşleşen ayar yok."
 }

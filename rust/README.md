@@ -102,5 +102,6 @@ La referencia completa está en `docs/HANDOFF.md` (sección "Velin 2.0 (Rust)").
 - [x] Núcleo del sonido de clic (`sound.rs`), renombrar y duplicar instancias (`instances.rs`), tema `future.json` base.
 - [x] Menú del clic derecho (tanda 17, falta compilar).
 - [x] Ajustes > Sonido (con sonidos guardados y sin silencios en las puntas).
+- [x] Rediseño de Ajustes: barra nueva, buscador y grupo Avanzado (faltan la ayuda en pantalla y aplicar todo al instante).
 - [ ] rediseño de Ajustes, animaciones, tema Future completo.
 - [ ] Mods, Contenido, Modpacks, opciones de lanzamiento, copias de seguridad, importar, Vault, Información, actualizaciones, Java opcional, skins, Linux, instalador.

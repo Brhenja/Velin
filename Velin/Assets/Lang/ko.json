@@ -454,5 +454,8 @@
   "snd_click2": "클릭 2",
   "snd_saved": "저장한 소리",
   "snd_reset": "초기화",
-  "snd_volume": "음량: {0}%"
+  "snd_volume": "음량: {0}%",
+  "nav_advanced": "고급",
+  "settings_search": "설정 검색...",
+  "settings_no_results": "일치하는 설정이 없습니다."
 }

@@ -454,5 +454,8 @@
   "snd_click2": "Клац 2",
   "snd_saved": "Ваші звуки",
   "snd_reset": "Скинути",
-  "snd_volume": "Гучність: {0} %"
+  "snd_volume": "Гучність: {0} %",
+  "nav_advanced": "Додатково",
+  "settings_search": "Пошук налаштувань...",
+  "settings_no_results": "Нічого не знайдено."
 }
