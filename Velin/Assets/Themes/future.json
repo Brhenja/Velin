@@ -13,5 +13,7 @@
   "ProgressBarColor": "#FFB45E",
   "ButtonGradientTop": "#33261D",
   "ButtonGradientBottom": "#1F1610",
-  "UseMedievalFont": false
+  "UseMedievalFont": false,
+  "CornerRadius": 9,
+  "Glow": true
 }

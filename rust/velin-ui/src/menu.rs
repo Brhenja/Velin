@@ -19,7 +19,7 @@ pub struct ContextMenu {
     pub rect: Rect,
     pub items: Vec<MenuItem>,
     pub hovered: Option<usize>,
-    /// Cuánto se desplegó (0 a 1).
+    /// Cuánto apareció (0 a 1).
     pub open: f32,
 }
 
@@ -73,9 +73,9 @@ impl ContextMenu {
 
     pub fn draw(&self, canvas: &mut Canvas, text: &mut TextEngine, fonts: UiFonts, theme: &UiTheme) {
         let scale = canvas.scale();
-        canvas.push_clip(Rect::new(self.rect.x - 1.0, self.rect.y - 1.0, self.rect.w + 2.0, (self.rect.h + 2.0) * self.open));
-        canvas.fill_rect(self.rect, theme.panel);
-        canvas.stroke_rounded_rect(self.rect, 0.0, 1.0, theme.accent);
+        let radius = f32::from(theme.radius);
+        canvas.fill_rounded_rect(self.rect, radius, theme.panel);
+        canvas.stroke_rounded_rect(self.rect, radius, 1.0, theme.accent);
         for (i, item) in self.items.iter().enumerate() {
             let r = self.item_rect(i);
             if item.label.is_empty() {
@@ -95,7 +95,11 @@ impl ContextMenu {
             let y = r.y + (r.h - text.line_height(fonts.ui, 13.0, scale)) / 2.0;
             text.draw(canvas, fonts.ui, &label, r.x + 12.0, y, 13.0, color);
         }
-        canvas.pop_clip();
+        if self.open < 1.0 {
+            // El contenido aparece de a poco sobre el fondo del menú.
+            let hidden = (1.0 - self.open) * (1.0 - self.open);
+            canvas.fill_rect(self.rect.inset(1.0), theme.panel.with_alpha((hidden * 255.0) as u8));
+        }
     }
 }
 

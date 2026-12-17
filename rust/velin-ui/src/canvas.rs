@@ -344,13 +344,37 @@ impl<'a> Canvas<'a> {
     /// redibujar una parte da exactamente lo mismo que redibujar todo.
     pub fn fill_window_gradient(&mut self, from: Color, to: Color) {
         let (cx0, cy0, cx1, cy1) = self.clip;
+        let (x0, x1) = (cx0.max(0) as usize, (cx1.max(0) as usize).min(self.width));
+        let (y0, y1) = (cy0.max(0) as usize, (cy1.max(0) as usize).min(self.height));
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
+        // El color depende solo de x + y: se calcula una vez por diagonal y cada fila es una copia.
+        let colors = self.gradient_colors(from, to, x0 + y0, x1 + y1);
+        let width = self.width;
+        for py in y0..y1 {
+            let row = py * width;
+            let start = py - y0;
+            self.pixels[row + x0..row + x1].copy_from_slice(&colors[start..start + (x1 - x0)]);
+        }
+    }
+
+    /// Los colores del degradé para las diagonales `first..end`.
+    fn gradient_colors(&self, from: Color, to: Color, first: usize, end: usize) -> Vec<u32> {
         let total = (self.width as f32 + self.height as f32).max(1.0);
-        for py in cy0.max(0)..cy1.min(self.height as i32) {
-            let base = py as usize * self.width;
-            for px in cx0.max(0)..cx1.min(self.width as i32) {
-                let t = ((px as f32 + 0.5) + (py as f32 + 0.5)) / total;
-                self.pixels[base + px as usize] = from.mix(to, t).to_u32();
-            }
+        (first..end).map(|d| from.mix(to, (d as f32 + 1.0) / total).to_u32()).collect()
+    }
+
+    /// Tapa lo dibujado con el fondo de la ventana, con `alpha` (0 = nada, 255 = todo): para que algo aparezca de a poco.
+    pub fn veil_window_gradient(&mut self, rect: Rect, from: Color, to: Color, alpha: u8) {
+        let total = (self.width as f32 + self.height as f32).max(1.0) / self.scale();
+        // Franjas finas: un color por franja alcanza, porque dura una fracción de segundo.
+        let mut y = rect.y;
+        while y < rect.bottom() {
+            let h = (rect.bottom() - y).min(8.0);
+            let t = (rect.x + rect.w / 2.0 + y + h / 2.0) / total;
+            self.fill_rect(Rect::new(rect.x, y, rect.w, h), from.mix(to, t).with_alpha(alpha));
+            y += h;
         }
     }
 

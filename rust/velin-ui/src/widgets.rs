@@ -13,6 +13,10 @@ pub struct UiFonts {
 /// Los colores de un tema (los mismos campos que los .json de `Assets\Themes`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct UiTheme {
+    /// Redondeo de botones y menús.
+    pub radius: u8,
+    /// Brillos del color de acento y botones algo transparentes.
+    pub glow: bool,
     /// Los dos extremos del degradé del fondo (`BgDark` y `BgLight` del tema).
     pub bg: Color,
     pub bg_light: Color,
@@ -33,6 +37,8 @@ impl Default for UiTheme {
     /// El tema "Velin (medieval)".
     fn default() -> Self {
         UiTheme {
+            radius: 0,
+            glow: false,
             bg: Color::rgb(0x3B, 0x27, 0x14),
             bg_light: Color::rgb(0x6B, 0x44, 0x23),
             panel: Color::rgb(0x5A, 0x3D, 0x22),
@@ -127,7 +133,22 @@ impl Button {
             }
         }
 
-        canvas.fill_rounded_gradient(self.rect, 0.0, top, bottom);
+        let radius = f32::from(theme.radius);
+        if theme.glow {
+            (top, bottom) = (top.with_alpha(0xD0), bottom.with_alpha(0xD0));
+        }
+        canvas.fill_rounded_gradient(self.rect, radius, top, bottom);
+        if theme.glow && self.enabled {
+            // El brillo va hacia adentro, así no se sale de la zona que se redibuja.
+            let lit = self.fade.unwrap_or_else(|| self.glow_target());
+            let strength = if self.style == ButtonStyle::Primary { 0.5 + 0.5 * lit } else { lit };
+            if strength > 0.0 {
+                for (inset, alpha) in [(1.0, 90.0), (2.5, 50.0), (4.0, 24.0)] {
+                    let color = theme.accent.with_alpha((alpha * strength) as u8);
+                    canvas.stroke_rounded_rect(self.rect.inset(inset), (radius - inset).max(0.0), 1.5, color);
+                }
+            }
+        }
 
         let scale = canvas.scale();
         match self.icon {
@@ -152,7 +173,7 @@ impl Button {
                 text.draw_centered(canvas, fonts.ui, &label, self.rect, size, fg);
             }
         }
-        canvas.stroke_rounded_rect(self.rect, 0.0, 1.0, border);
+        canvas.stroke_rounded_rect(self.rect, radius, 1.0, border);
     }
 }
 
@@ -176,6 +197,10 @@ impl ProgressBar {
         let filled = (self.rect.w * self.value.clamp(0.0, 1.0)).floor();
         if filled > 0.0 {
             canvas.fill_rect(Rect::new(self.rect.x, self.rect.y, filled, self.rect.h), theme.progress);
+            if theme.glow {
+                let shine = Color::rgba(255, 255, 255, 0x50);
+                canvas.fill_rect(Rect::new(self.rect.x, self.rect.y, filled, 2.0), shine);
+            }
             if let Some(phase) = self.shine {
                 const BAND: f32 = 90.0;
                 let x = self.rect.x - BAND + (filled + BAND) * phase;

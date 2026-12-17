@@ -39,6 +39,8 @@ fn ui_theme(theme: &ThemeDefinition) -> UiTheme {
     let default = UiTheme::default();
     let c = |hex: &str, fallback: Color| Color::from_hex(hex).unwrap_or(fallback);
     UiTheme {
+        radius: theme.corner_radius,
+        glow: theme.glow,
         bg: c(&theme.bg_dark, default.bg),
         bg_light: c(&theme.bg_light, default.bg_light),
         panel: c(&theme.control_bg, default.panel),
@@ -372,6 +374,8 @@ fn set_alpha(_window: &Window, _alpha: u8) {}
 /// Cuánto tarda una ventana en aparecer, y cada cuánto se dibuja mientras algo se anima.
 const APPEAR_MS: f32 = 200.0;
 const FRAME: Duration = Duration::from_millis(16);
+/// Lo que se redibuja (botones, barra, menús) va a 30 cuadros por segundo: se ve fluido y cuesta la mitad.
+const SLOW_FRAME: Duration = Duration::from_millis(32);
 
 /// Muestra una ventana recién dibujada: de a poco, o de golpe sin animaciones.
 fn appear(win: &mut Win) {
@@ -1719,13 +1723,16 @@ impl App {
             return;
         }
         let now = Instant::now();
-        let (mut due, last) = self.frame.unwrap_or((now + FRAME, now));
+        // La aparición de una ventana no redibuja nada: puede ir más seguido.
+        let appearing = self.main.as_ref().map_or(false, |m| m.fade.is_some()) || self.children.iter().any(|c| c.win.fade.is_some());
+        let step = if appearing { FRAME } else { SLOW_FRAME };
+        let (mut due, last) = self.frame.unwrap_or((now + step, now));
         let mut previous = last;
         if now >= due {
             // Con tope: si un cuadro tarda (una netbook dibujando la ventana entera), la animación no se saltea.
-            self.tick_animations((now.duration_since(last).as_secs_f32() * 1000.0).min(24.0));
+            self.tick_animations((now.duration_since(last).as_secs_f32() * 1000.0).min(40.0));
             previous = now;
-            due = now + FRAME;
+            due = now + step;
         }
         if self.animating() {
             self.frame = Some((due, previous));

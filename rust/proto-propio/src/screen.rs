@@ -367,7 +367,7 @@ impl MainScreen {
 
     pub fn tick(&mut self, dt: f32) -> bool {
         if let Some(menu) = self.menu.as_mut().filter(|m| m.open < 1.0) {
-            menu.open = (menu.open + dt / 140.0).min(1.0);
+            menu.open = (menu.open + dt / 200.0).min(1.0);
             let zone = menu.rect.inset(-2.0);
             self.form.mark(zone);
         }

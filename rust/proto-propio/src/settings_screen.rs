@@ -751,7 +751,7 @@ impl SettingsScreen {
 
     pub fn tick(&mut self, dt: f32) -> bool {
         if self.reveal < 1.0 {
-            self.reveal = (self.reveal + dt / 160.0).min(1.0);
+            self.reveal = (self.reveal + dt / 200.0).min(1.0);
             self.base.mark(panel_area());
         }
         self.base.tick(dt);
@@ -996,12 +996,6 @@ impl SettingsScreen {
             return;
         }
         // Las opciones de la sección, por encima de todo lo anterior (así sus listas desplegables tapan a Guardar y Cerrar).
-        // Al cambiar de sección, las opciones se despliegan de arriba hacia abajo.
-        let unfolding = self.reveal < 1.0;
-        if unfolding {
-            let area = panel_area();
-            canvas.push_clip(Rect::new(area.x, area.y, area.w, area.h * self.reveal));
-        }
         self.panels[self.section].draw_with(canvas, text, fonts, region, |canvas, text| {
             let scale = canvas.scale();
             for link in self.links.iter().filter(|l| l.section == self.section) {
@@ -1046,8 +1040,16 @@ impl SettingsScreen {
                 text.draw(canvas, fonts.plain, &self.cache_text, PANEL_X, 12.0 + TOP + 118.0, 13.0, theme.text);
             }
         });
-        if unfolding {
-            canvas.pop_clip();
+        // Al cambiar de sección, las opciones aparecen de a poco.
+        if self.reveal < 1.0 {
+            let hidden = (1.0 - self.reveal) * (1.0 - self.reveal);
+            if let Some(r) = region {
+                canvas.push_clip(r);
+            }
+            canvas.veil_window_gradient(panel_area(), theme.bg, theme.bg_light, (hidden * 255.0) as u8);
+            if region.is_some() {
+                canvas.pop_clip();
+            }
         }
     }
 }

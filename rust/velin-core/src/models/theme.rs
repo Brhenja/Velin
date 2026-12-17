@@ -19,6 +19,10 @@ pub struct ThemeDefinition {
     pub button_gradient_top: String,
     pub button_gradient_bottom: String,
     pub use_medieval_font: bool,
+    /// Redondeo de botones y menús (solo lo usa Velin 2.0; el C# lo ignora).
+    pub corner_radius: u8,
+    /// Brillo del color de acento en botones y barra, y botones algo transparentes (solo Velin 2.0).
+    pub glow: bool,
 }
 
 impl Default for ThemeDefinition {
@@ -39,6 +43,8 @@ impl Default for ThemeDefinition {
             button_gradient_top: "#7D5128".into(),
             button_gradient_bottom: "#5A3D22".into(),
             use_medieval_font: true,
+            corner_radius: 0,
+            glow: false,
         }
     }
 }
