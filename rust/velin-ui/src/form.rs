@@ -639,9 +639,9 @@ mod tests {
             b.hovered = true;
             b.fade = Some(0.0);
         }
-        assert!(f.tick(40.0));
+        assert!(f.tick(64.0));
         assert!(f.button_mut("b").and_then(|b| b.fade).map_or(false, |v| (v - 0.4).abs() < 0.001));
-        assert!(!f.tick(80.0) && !f.animating());
+        assert!(!f.tick(120.0) && !f.animating());
     }
 
     fn form() -> Form {

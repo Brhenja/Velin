@@ -127,6 +127,7 @@ impl DialogScreen {
     /// Una pregunta con "aceptar" y "cancelar". `tag` vuelve en `DialogEvent::Confirmed` si se acepta.
     pub fn confirm(theme: velin_ui::UiTheme, title: &str, message: &str, accept: &str, cancel: &str, tag: &str) -> DialogScreen {
         let mut form = Form::new(theme);
+        form.animate = true;
         form.add_text(r(16.0, 18.0, 388.0, 80.0), message, 13.0, false, false, true);
         form.add(ID_OK, Control::Button(Button::new(r(200.0, 104.0, 100.0, 32.0), accept, ButtonStyle::Normal).with_font_size(13.0)));
         form.add(ID_CANCEL, Control::Button(Button::new(r(308.0, 104.0, 100.0, 32.0), cancel, ButtonStyle::Normal).with_font_size(13.0)));
@@ -141,6 +142,7 @@ impl DialogScreen {
     /// Un pedido de texto con "aceptar" y "cancelar". Al aceptar vuelve `DialogEvent::Prompted` con `tag` y lo escrito.
     pub fn prompt(theme: velin_ui::UiTheme, title: &str, message: &str, initial: &str, accept: &str, cancel: &str, tag: &str) -> DialogScreen {
         let mut form = Form::new(theme);
+        form.animate = true;
         form.add_text(r(16.0, 14.0, 388.0, 40.0), message, 13.0, false, false, true);
         form.add(ID_PROMPT, Control::Text(TextBox::new(r(16.0, 58.0, 388.0, 24.0), initial)));
         form.add(ID_OK, Control::Button(Button::new(r(200.0, 104.0, 100.0, 32.0), accept, ButtonStyle::Normal).with_font_size(13.0)));
@@ -157,6 +159,7 @@ impl DialogScreen {
     #[allow(clippy::too_many_arguments)]
     pub fn device_code(theme: velin_ui::UiTheme, title: &str, intro: &str, url: &str, code: &str, waiting: &str, open_label: &str, cancel: &str) -> DialogScreen {
         let mut form = Form::new(theme);
+        form.animate = true;
         form.add_text(r(16.0, 14.0, 408.0, 44.0), intro, 13.0, false, false, true);
         form.add_text(r(16.0, 60.0, 408.0, 40.0), code, 28.0, false, true, false);
         form.add(ID_OPEN, Control::Button(Button::new(r(16.0, 108.0, 190.0, 32.0), open_label, ButtonStyle::Normal).with_font_size(13.0)));
@@ -182,6 +185,7 @@ impl DialogScreen {
 
     pub fn new_instance(theme: velin_ui::UiTheme, loc: &Localization, paths: &Paths, default_ram_mb: i32, default_username: &str) -> DialogScreen {
         let mut form = Form::new(theme);
+        form.animate = true;
         form.add_label(r(12.0, 12.0, 400.0, 18.0), &loc.t("lbl_name"), false);
         form.add(ID_NAME, Control::Text(TextBox::new(r(12.0, 34.0, 400.0, 24.0), "")));
         form.add_label(r(12.0, 66.0, 400.0, 18.0), &loc.t("lbl_mc_version"), false);
@@ -544,6 +548,14 @@ impl DialogScreen {
             }
         }
         out
+    }
+
+    pub fn animating(&self) -> bool {
+        self.form.animating()
+    }
+
+    pub fn tick(&mut self, dt: f32) -> bool {
+        self.form.tick(dt)
     }
 
     pub fn mouse_move(&mut self, ctx: &mut TextCtx, x: f32, y: f32) {

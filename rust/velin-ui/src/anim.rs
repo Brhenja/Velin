@@ -3,7 +3,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Cuánto tarda un botón en iluminarse o apagarse.
-pub const HOVER_MS: f32 = 100.0;
+pub const HOVER_MS: f32 = 160.0;
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
 

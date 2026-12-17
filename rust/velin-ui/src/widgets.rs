@@ -120,9 +120,10 @@ impl Button {
         } else {
             let glow = self.fade.unwrap_or_else(|| self.glow_target());
             if glow > 0.0 {
-                let lit = |c: Color| if UiTheme::is_light(c) { shift(c, -14) } else { shift(c, 16) };
+                let lit = |c: Color| if UiTheme::is_light(c) { shift(c, -28) } else { shift(c, 34) };
                 top = top.mix(lit(top), glow);
                 bottom = bottom.mix(lit(bottom), glow);
+                border = border.mix(border.brighter(0.35), glow);
             }
         }
 

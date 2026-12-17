@@ -365,7 +365,7 @@ fn hide_until_drawn(_window: &Window) {}
 fn set_alpha(_window: &Window, _alpha: u8) {}
 
 /// Cuánto tarda una ventana en aparecer, y cada cuánto se dibuja mientras algo se anima.
-const APPEAR_MS: f32 = 120.0;
+const APPEAR_MS: f32 = 180.0;
 const FRAME: Duration = Duration::from_millis(16);
 
 /// Muestra una ventana recién dibujada: de a poco, o de golpe sin animaciones.
@@ -375,25 +375,6 @@ fn appear(win: &mut Win) {
     } else {
         set_alpha(&win.window, 255);
     }
-}
-
-/// Windows deja apagar las animaciones en "Accesibilidad": se respeta.
-#[cfg(windows)]
-fn system_allows_animations() -> bool {
-    #[link(name = "user32")]
-    extern "system" {
-        fn SystemParametersInfoW(action: u32, param: u32, data: *mut std::ffi::c_void, flags: u32) -> i32;
-    }
-    const SPI_GETCLIENTAREAANIMATION: u32 = 0x1042;
-    let mut on: i32 = 1;
-    // SAFETY: esta consulta escribe un BOOL en el puntero.
-    let ok = unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, (&mut on as *mut i32).cast(), 0) };
-    ok == 0 || on != 0
-}
-
-#[cfg(not(windows))]
-fn system_allows_animations() -> bool {
-    true
 }
 
 /// Una ventana del sistema con su superficie de dibujo.
@@ -414,6 +395,30 @@ enum ChildKind {
     Settings(SettingsScreen),
     Accounts(AccountsScreen),
     Dialog(DialogScreen),
+}
+
+impl ChildKind {
+    fn animating(&self) -> bool {
+        match self {
+            ChildKind::Settings(s) => s.animating(),
+            ChildKind::Accounts(a) => a.animating(),
+            ChildKind::Dialog(d) => d.animating(),
+        }
+    }
+
+    fn tick(&mut self, dt: f32) {
+        match self {
+            ChildKind::Settings(s) => {
+                s.tick(dt);
+            }
+            ChildKind::Accounts(a) => {
+                a.tick(dt);
+            }
+            ChildKind::Dialog(d) => {
+                d.tick(dt);
+            }
+        }
+    }
 }
 
 enum ChildEvent {
@@ -638,7 +643,7 @@ impl App {
 
         let click = ClickPlayer::new();
         click.set(&app_settings.click_sound_path, app_settings.click_volume);
-        velin_ui::set_animations(app_settings.animations && system_allows_animations());
+        velin_ui::set_animations(app_settings.animations);
         let screen = App::build_main_screen(&loc, &ui_theme, &app_settings);
 
         let mut app = App {
@@ -1461,7 +1466,7 @@ impl App {
             return false;
         }
         self.app_settings = new_settings;
-        velin_ui::set_animations(self.app_settings.animations && system_allows_animations());
+        velin_ui::set_animations(self.app_settings.animations);
         self.click.set(&self.app_settings.click_sound_path, self.app_settings.click_volume);
         let code = language::effective_code(&self.app_settings.language, &self.languages, system_culture().as_deref());
         self.loc = Localization::load(Some(&code), &self.paths.built_in_lang_dir(), &self.paths.user_lang_dir());
@@ -1675,7 +1680,7 @@ impl App {
     fn animating(&self) -> bool {
         self.screen.animating()
             || self.main.as_ref().map_or(false, |m| m.fade.is_some())
-            || self.children.iter().any(|c| c.win.fade.is_some() || matches!(&c.kind, ChildKind::Settings(s) if s.animating()))
+            || self.children.iter().any(|c| c.win.fade.is_some() || c.kind.animating())
     }
 
     /// Avanza todo `dt` milisegundos y pide redibujar lo que cambió.
@@ -1692,8 +1697,8 @@ impl App {
         }
         for c in &mut self.children {
             step(&mut c.win);
-            if let ChildKind::Settings(s) = &mut c.kind {
-                s.tick(dt);
+            if c.kind.animating() {
+                c.kind.tick(dt);
                 c.win.window.request_redraw();
             }
         }

@@ -56,6 +56,7 @@ fn row_text(account: &Account, default_id: &str) -> String {
 impl AccountsScreen {
     pub fn new(theme: UiTheme, loc: &Localization, accounts: Vec<Account>, default_id: &str) -> AccountsScreen {
         let mut form = Form::new(theme);
+        form.animate = true;
         let button = |rect: Rect, label: &str| Control::Button(Button::new(rect, label, ButtonStyle::Normal).with_font_size(13.0));
         form.add(ID_MICROSOFT, button(r(12.0, 172.0, 430.0, 34.0), &loc.t("acc_add_microsoft")));
         form.add(ID_OFFLINE, button(r(12.0, 214.0, 140.0, 32.0), &loc.t("acc_add_offline")));
@@ -171,6 +172,14 @@ impl AccountsScreen {
             }
         }
         out
+    }
+
+    pub fn animating(&self) -> bool {
+        self.form.animating()
+    }
+
+    pub fn tick(&mut self, dt: f32) -> bool {
+        self.form.tick(dt)
     }
 
     pub fn mouse_move(&mut self, ctx: &mut TextCtx, x: f32, y: f32) {

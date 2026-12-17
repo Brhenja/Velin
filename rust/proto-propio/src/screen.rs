@@ -177,6 +177,8 @@ pub struct MainScreen {
     title: TitleBar,
     progress: ProgressBar,
     progress_visible: bool,
+    /// Hasta dónde tiene que llegar la barra (la que se dibuja la alcanza de a poco).
+    progress_target: f32,
     status: String,
     account_label: String,
     busy: bool,
@@ -271,6 +273,7 @@ impl MainScreen {
             title: TitleBar::new(title, WINDOW_WIDTH, icon),
             progress: ProgressBar::new(rect(12.0, 464.0, 618.0, 18.0)),
             progress_visible: false,
+            progress_target: 0.0,
             status: String::new(),
             account_label: String::new(),
             busy: false,
@@ -348,11 +351,17 @@ impl MainScreen {
     // ───────── Animaciones ─────────
 
     pub fn animating(&self) -> bool {
-        self.form.animating()
+        self.form.animating() || self.progress.value < self.progress_target
     }
 
     pub fn tick(&mut self, dt: f32) -> bool {
-        self.form.tick(dt)
+        if self.progress.value < self.progress_target {
+            let next = self.progress.value + (self.progress_target - self.progress.value) * (dt / 120.0).min(1.0);
+            self.progress.value = if self.progress_target - next < 0.002 { self.progress_target } else { next };
+            self.form.mark(self.progress.rect.inset(-2.0));
+        }
+        self.form.tick(dt);
+        self.animating()
     }
 
     // ───────── Estado ─────────
@@ -423,12 +432,19 @@ impl MainScreen {
         let before = (self.progress_visible, self.progress.value);
         match value {
             Some(v) => {
+                let v = v.clamp(0.0, 1.0);
+                // Solo avanza de a poco si ya se veía y va para adelante.
+                let smooth = self.progress_visible && v > self.progress.value && velin_ui::animations_enabled();
                 self.progress_visible = true;
-                self.progress.value = v.clamp(0.0, 1.0);
+                self.progress_target = v;
+                if !smooth {
+                    self.progress.value = v;
+                }
             }
             None => {
                 self.progress_visible = false;
                 self.progress.value = 0.0;
+                self.progress_target = 0.0;
             }
         }
         if before != (self.progress_visible, self.progress.value) {
