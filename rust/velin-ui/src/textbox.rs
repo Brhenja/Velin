@@ -202,9 +202,13 @@ impl TextBox {
     pub fn draw(&self, canvas: &mut Canvas, text: &mut TextEngine, fonts: UiFonts, theme: &UiTheme, focused: bool, caret_on: bool) {
         let scale = canvas.scale();
         let background = if self.enabled { theme.input_bg } else { theme.input_bg.mix(theme.bg, 0.45) };
-        canvas.fill_rounded_rect(self.rect, 4.0, background);
+        canvas.fill_rounded_rect(self.rect, theme.corner(4.0), background);
         let border = if focused { theme.accent } else { theme.input_text.mix(theme.input_bg, 0.6) };
-        canvas.stroke_rounded_rect(self.rect, 4.0, if focused { 2.0 } else { 1.0 }, border);
+        canvas.stroke_rounded_rect(self.rect, theme.corner(4.0), if focused { 2.0 } else { 1.0 }, border);
+        if theme.glow && focused {
+            // Halo hacia adentro, para no salirse de la zona que se redibuja.
+            canvas.stroke_rounded_rect(self.rect.inset(2.0), theme.corner(4.0) - 2.0, 2.0, theme.accent.with_alpha(55));
+        }
 
         let inner = Rect::new(self.rect.x + PAD, self.rect.y + 3.0, self.inner_width(), (self.rect.h - 6.0).max(1.0));
         let font = fonts.plain;

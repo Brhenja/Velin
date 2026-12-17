@@ -57,6 +57,11 @@ impl Default for UiTheme {
 }
 
 impl UiTheme {
+    /// El redondeo de una pieza: el propio de siempre, salvo que el tema pida esquinas redondeadas.
+    pub fn corner(&self, usual: f32) -> f32 {
+        if self.radius > 0 { f32::from(self.radius) * 0.75 } else { usual }
+    }
+
     /// ¿El color es claro? (misma cuenta que la versión en C#: luminancia mayor a 150)
     pub fn is_light(color: Color) -> bool {
         0.299 * color.r as f32 + 0.587 * color.g as f32 + 0.114 * color.b as f32 > 150.0
@@ -193,10 +198,10 @@ impl ProgressBar {
     }
 
     pub fn draw(&self, canvas: &mut Canvas, theme: &UiTheme) {
-        canvas.fill_rect(self.rect, theme.panel);
+        canvas.fill_rounded_rect(self.rect, theme.corner(0.0), theme.panel);
         let filled = (self.rect.w * self.value.clamp(0.0, 1.0)).floor();
         if filled > 0.0 {
-            canvas.fill_rect(Rect::new(self.rect.x, self.rect.y, filled, self.rect.h), theme.progress);
+            canvas.fill_rounded_rect(Rect::new(self.rect.x, self.rect.y, filled, self.rect.h), theme.corner(0.0), theme.progress);
             if theme.glow {
                 let shine = Color::rgba(255, 255, 255, 0x50);
                 canvas.fill_rect(Rect::new(self.rect.x, self.rect.y, filled, 2.0), shine);
@@ -210,7 +215,7 @@ impl ProgressBar {
                 canvas.pop_clip();
             }
         }
-        canvas.stroke_rounded_rect(self.rect, 0.0, 1.0, theme.accent);
+        canvas.stroke_rounded_rect(self.rect, theme.corner(0.0), 1.0, theme.accent);
     }
 }
 
@@ -296,7 +301,7 @@ impl ListView {
         if self.panel_style {
             canvas.fill_rect(self.rect, theme.panel);
         } else {
-            canvas.fill_rounded_rect(self.rect, 4.0, theme.input_bg);
+            canvas.fill_rounded_rect(self.rect, theme.corner(4.0), theme.input_bg);
         }
         canvas.push_clip(self.rect);
 
@@ -307,7 +312,9 @@ impl ListView {
         for index in first..last {
             let row = Rect::new(self.rect.x, self.rect.y + index as f32 * self.row_height - self.scroll, self.rect.w, self.row_height);
             let selected = self.selected == Some(index);
-            if selected {
+            if selected && theme.radius > 0 {
+                canvas.fill_rounded_rect(row.inset(2.0), theme.corner(0.0), theme.accent);
+            } else if selected {
                 canvas.fill_rect(row, theme.accent);
             } else if !self.panel_style && self.hovered == Some(index) {
                 canvas.fill_rect(row, Color::rgba(0, 0, 0, 0x18));

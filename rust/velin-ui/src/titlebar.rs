@@ -94,6 +94,11 @@ impl TitleBar {
     pub fn draw(&self, canvas: &mut Canvas, text: &mut TextEngine, fonts: UiFonts, theme: &UiTheme) {
         let bar = self.rect();
         canvas.fill_rect(bar, theme.title_bar_bg);
+        if theme.glow {
+            for (up, alpha) in [(1.0, 200), (2.0, 80), (3.0, 36)] {
+                canvas.fill_rect(Rect::new(bar.x, bar.bottom() - up, bar.w, 1.0), theme.accent.with_alpha(alpha));
+            }
+        }
 
         // Los botones resaltados.
         let hover_color = theme.title_bar_bg.mix(theme.title_bar_text, 0.18);

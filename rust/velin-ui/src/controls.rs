@@ -37,9 +37,9 @@ impl Checkbox {
         let b = self.box_rect();
         let (fill, mark) = if self.checked { (theme.accent, theme.accent_text) } else { (theme.input_bg, theme.input_text) };
         let fill = if self.enabled { fill } else { fill.mix(theme.bg, 0.5) };
-        canvas.fill_rounded_rect(b, 3.0, fill);
-        let border = if focused || self.hovered { theme.accent.brighter(0.15) } else { theme.input_text.mix(theme.input_bg, 0.5) };
-        canvas.stroke_rounded_rect(b, 3.0, if focused { 2.0 } else { 1.0 }, border);
+        canvas.fill_rounded_rect(b, theme.corner(3.0), fill);
+        let border = if focused || self.hovered || (theme.glow && self.checked) { theme.accent.brighter(0.15) } else { theme.input_text.mix(theme.input_bg, 0.5) };
+        canvas.stroke_rounded_rect(b, theme.corner(3.0), if focused { 2.0 } else { 1.0 }, border);
         if self.checked {
             // La tilde: dos segmentos.
             canvas.stroke_line(b.x + 4.5, b.y + 9.5, b.x + 7.5, b.y + 12.5, 2.0, mark);
@@ -218,9 +218,9 @@ impl Dropdown {
     pub fn draw(&self, canvas: &mut Canvas, text: &mut TextEngine, fonts: UiFonts, theme: &UiTheme, focused: bool) {
         let scale = canvas.scale();
         let background = if self.enabled { theme.input_bg } else { theme.input_bg.mix(theme.bg, 0.45) };
-        canvas.fill_rounded_rect(self.rect, 4.0, background);
+        canvas.fill_rounded_rect(self.rect, theme.corner(4.0), background);
         let border = if focused || self.open || self.hovered { theme.accent } else { theme.input_text.mix(theme.input_bg, 0.6) };
-        canvas.stroke_rounded_rect(self.rect, 4.0, if focused || self.open { 2.0 } else { 1.0 }, border);
+        canvas.stroke_rounded_rect(self.rect, theme.corner(4.0), if focused || self.open { 2.0 } else { 1.0 }, border);
 
         let label = text.ellipsize(fonts.plain, self.selected_text(), SIZE, scale, self.rect.w - 36.0);
         let line_height = text.line_height(fonts.plain, SIZE, scale);
@@ -243,7 +243,7 @@ impl Dropdown {
         // Un poco más grande que la lista, para el borde y la sombra suave.
         let frame = Rect::new(popup.x - 1.0, popup.y - 1.0, popup.w + 2.0, popup.h + 2.0);
         canvas.fill_rounded_rect(Rect::new(frame.x + 1.0, frame.y + 2.0, frame.w, frame.h), 5.0, crate::Color::rgba(0, 0, 0, 60));
-        canvas.fill_rounded_rect(frame, 5.0, theme.accent);
+        canvas.fill_rounded_rect(frame, theme.corner(5.0), theme.accent);
         self.list.draw(canvas, text, fonts, theme);
     }
 }
