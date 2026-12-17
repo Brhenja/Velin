@@ -203,8 +203,8 @@ impl ModsScreen {
 
     pub fn mouse_up(&mut self, x: f32, y: f32) -> Vec<ModsEvent> {
         match self.title.mouse_up(x, y) {
-            TitleHit::Close => return vec![ModsEvent::Close],
-            TitleHit::Minimize => return vec![ModsEvent::Minimize],
+            Some(TitleHit::Close) => return vec![ModsEvent::Close],
+            Some(TitleHit::Minimize) => return vec![ModsEvent::Minimize],
             _ => {}
         }
         let events = self.form.mouse_up(x, y);

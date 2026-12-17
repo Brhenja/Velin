@@ -465,6 +465,7 @@ impl ChildKind {
         match self {
             ChildKind::Settings(_) => (WINDOW_WIDTH, SETTINGS_HEIGHT),
             ChildKind::Accounts(_) => ACCOUNTS_SIZE,
+            ChildKind::Mods(_) => MODS_SIZE,
             ChildKind::Dialog(d) => d.size(),
         }
     }
