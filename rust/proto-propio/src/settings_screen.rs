@@ -174,6 +174,8 @@ pub struct SettingsScreen {
     saved_label: String,
     saved_paths: Vec<String>,
     saved: ListView,
+    /// Cuánto se mostró la sección recién elegida (0 a 1).
+    reveal: f32,
     help_texts: Vec<String>,
     help: Option<usize>,
     search: Form,
@@ -392,6 +394,7 @@ impl SettingsScreen {
             saved_label: loc.t("snd_saved"),
             help_texts: HELP.iter().map(|(_, _, key)| loc.t(key)).collect(),
             help: None,
+            reveal: 1.0,
             search,
             index,
             found: Vec::new(),
@@ -421,6 +424,7 @@ impl SettingsScreen {
         }
         self.panels[self.section].blur(window_rect());
         self.section = index;
+        self.reveal = if velin_ui::animations_enabled() { 0.0 } else { 1.0 };
         self.help = None;
         self.nav.selected = NAV.iter().position(|row| *row == Some(index));
         self.base.mark_all(window_rect());
@@ -742,12 +746,17 @@ impl SettingsScreen {
     }
 
     pub fn animating(&self) -> bool {
-        self.base.animating() || self.panels[self.section].animating()
+        self.reveal < 1.0 || self.base.animating() || self.panels[self.section].animating()
     }
 
     pub fn tick(&mut self, dt: f32) -> bool {
-        let base = self.base.tick(dt);
-        self.panels[self.section].tick(dt) || base
+        if self.reveal < 1.0 {
+            self.reveal = (self.reveal + dt / 160.0).min(1.0);
+            self.base.mark(panel_area());
+        }
+        self.base.tick(dt);
+        self.panels[self.section].tick(dt);
+        self.animating()
     }
 
     pub fn mouse_move(&mut self, ctx: &mut TextCtx, x: f32, y: f32) {
@@ -987,6 +996,12 @@ impl SettingsScreen {
             return;
         }
         // Las opciones de la sección, por encima de todo lo anterior (así sus listas desplegables tapan a Guardar y Cerrar).
+        // Al cambiar de sección, las opciones se despliegan de arriba hacia abajo.
+        let unfolding = self.reveal < 1.0;
+        if unfolding {
+            let area = panel_area();
+            canvas.push_clip(Rect::new(area.x, area.y, area.w, area.h * self.reveal));
+        }
         self.panels[self.section].draw_with(canvas, text, fonts, region, |canvas, text| {
             let scale = canvas.scale();
             for link in self.links.iter().filter(|l| l.section == self.section) {
@@ -1031,6 +1046,9 @@ impl SettingsScreen {
                 text.draw(canvas, fonts.plain, &self.cache_text, PANEL_X, 12.0 + TOP + 118.0, 13.0, theme.text);
             }
         });
+        if unfolding {
+            canvas.pop_clip();
+        }
     }
 }
 

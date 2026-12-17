@@ -349,6 +349,11 @@ mod fade {
         if let Some(hwnd) = hwnd_of(window) {
             // SAFETY: igual que arriba.
             unsafe {
+                // Por si algo volvió a escribir el estilo: sin esta marca la opacidad no hace nada.
+                let style = GetWindowLongW(hwnd, GWL_EXSTYLE);
+                if style & WS_EX_LAYERED == 0 {
+                    SetWindowLongW(hwnd, GWL_EXSTYLE, style | WS_EX_LAYERED);
+                }
                 SetLayeredWindowAttributes(hwnd, 0, alpha, LWA_ALPHA);
             }
         }
@@ -365,7 +370,7 @@ fn hide_until_drawn(_window: &Window) {}
 fn set_alpha(_window: &Window, _alpha: u8) {}
 
 /// Cuánto tarda una ventana en aparecer, y cada cuánto se dibuja mientras algo se anima.
-const APPEAR_MS: f32 = 180.0;
+const APPEAR_MS: f32 = 200.0;
 const FRAME: Duration = Duration::from_millis(16);
 
 /// Muestra una ventana recién dibujada: de a poco, o de golpe sin animaciones.
@@ -1248,6 +1253,8 @@ impl App {
         // Se muestra, pero sin que se vea nada hasta que tenga su primer dibujo (ver `reveal`).
         hide_until_drawn(&window);
         window.set_visible(true);
+        // winit reescribe el estilo de la ventana al mostrarla y le saca la transparencia: se vuelve a poner.
+        hide_until_drawn(&window);
         let context = self.context.as_ref()?;
         let surface = match softbuffer::Surface::new(context, window.clone()) {
             Ok(s) => s,
@@ -1715,7 +1722,8 @@ impl App {
         let (mut due, last) = self.frame.unwrap_or((now + FRAME, now));
         let mut previous = last;
         if now >= due {
-            self.tick_animations(now.duration_since(last).as_secs_f32() * 1000.0);
+            // Con tope: si un cuadro tarda (una netbook dibujando la ventana entera), la animación no se saltea.
+            self.tick_animations((now.duration_since(last).as_secs_f32() * 1000.0).min(24.0));
             previous = now;
             due = now + FRAME;
         }
@@ -1951,6 +1959,8 @@ impl ApplicationHandler<UserEvent> for App {
         // Se muestra, pero sin que se vea nada hasta que tenga su primer dibujo (así no hay un destello negro al abrir).
         hide_until_drawn(&window);
         window.set_visible(true);
+        // winit reescribe el estilo de la ventana al mostrarla y le saca la transparencia: se vuelve a poner.
+        hide_until_drawn(&window);
         let context = match softbuffer::Context::new(window.clone()) {
             Ok(c) => c,
             Err(e) => {

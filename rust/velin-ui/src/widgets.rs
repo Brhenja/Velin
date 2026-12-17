@@ -162,11 +162,13 @@ pub struct ProgressBar {
     pub rect: Rect,
     /// 0.0 a 1.0.
     pub value: f32,
+    /// Posición (0 a 1) del brillo que recorre lo llenado mientras se trabaja. `None` = sin brillo.
+    pub shine: Option<f32>,
 }
 
 impl ProgressBar {
     pub fn new(rect: Rect) -> ProgressBar {
-        ProgressBar { rect, value: 0.0 }
+        ProgressBar { rect, value: 0.0, shine: None }
     }
 
     pub fn draw(&self, canvas: &mut Canvas, theme: &UiTheme) {
@@ -174,6 +176,14 @@ impl ProgressBar {
         let filled = (self.rect.w * self.value.clamp(0.0, 1.0)).floor();
         if filled > 0.0 {
             canvas.fill_rect(Rect::new(self.rect.x, self.rect.y, filled, self.rect.h), theme.progress);
+            if let Some(phase) = self.shine {
+                const BAND: f32 = 90.0;
+                let x = self.rect.x - BAND + (filled + BAND) * phase;
+                canvas.push_clip(Rect::new(self.rect.x, self.rect.y, filled, self.rect.h));
+                canvas.fill_rect(Rect::new(x, self.rect.y, BAND, self.rect.h), Color::rgba(255, 255, 255, 0x38));
+                canvas.fill_rect(Rect::new(x + BAND * 0.3, self.rect.y, BAND * 0.4, self.rect.h), Color::rgba(255, 255, 255, 0x38));
+                canvas.pop_clip();
+            }
         }
         canvas.stroke_rounded_rect(self.rect, 0.0, 1.0, theme.accent);
     }

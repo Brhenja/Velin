@@ -334,7 +334,10 @@ impl MainScreen {
             })
             .collect();
         let bounds = rect(0.0, 0.0, WINDOW_WIDTH, CONTENT_HEIGHT);
-        let menu = ContextMenu::new(items, x, y, bounds);
+        let mut menu = ContextMenu::new(items, x, y, bounds);
+        if velin_ui::animations_enabled() {
+            menu.open = 0.0;
+        }
         self.form.mark(menu.rect.inset(-2.0));
         self.menu = Some(menu);
         out
@@ -351,12 +354,31 @@ impl MainScreen {
     // ───────── Animaciones ─────────
 
     pub fn animating(&self) -> bool {
-        self.form.animating() || self.progress.value < self.progress_target
+        self.form.animating()
+            || self.progress.value < self.progress_target
+            || self.shining()
+            || self.menu.as_ref().map_or(false, |m| m.open < 1.0)
+    }
+
+    /// El brillo de la barra se mueve solo mientras se prepara el juego.
+    fn shining(&self) -> bool {
+        self.busy && self.progress_visible && velin_ui::animations_enabled()
     }
 
     pub fn tick(&mut self, dt: f32) -> bool {
+        if let Some(menu) = self.menu.as_mut().filter(|m| m.open < 1.0) {
+            menu.open = (menu.open + dt / 140.0).min(1.0);
+            let zone = menu.rect.inset(-2.0);
+            self.form.mark(zone);
+        }
+        if self.shining() {
+            self.progress.shine = Some((self.progress.shine.unwrap_or(0.0) + dt / 1100.0) % 1.0);
+            self.form.mark(self.progress.rect.inset(-2.0));
+        } else if self.progress.shine.take().is_some() {
+            self.form.mark(self.progress.rect.inset(-2.0));
+        }
         if self.progress.value < self.progress_target {
-            let next = self.progress.value + (self.progress_target - self.progress.value) * (dt / 120.0).min(1.0);
+            let next = self.progress.value + (self.progress_target - self.progress.value) * (dt / 250.0).min(1.0);
             self.progress.value = if self.progress_target - next < 0.002 { self.progress_target } else { next };
             self.form.mark(self.progress.rect.inset(-2.0));
         }
@@ -454,6 +476,9 @@ impl MainScreen {
 
     /// Mientras se lanza el juego: se desactiva casi todo y aparece Cancelar.
     pub fn set_busy(&mut self, busy: bool) {
+        if !busy && self.progress.shine.take().is_some() {
+            self.form.mark(self.progress.rect.inset(-2.0));
+        }
         self.close_menu();
         self.busy = busy;
         if let Some(b) = self.form.button_mut(id_of(Action::Cancel)) {

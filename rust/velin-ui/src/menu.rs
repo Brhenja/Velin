@@ -19,6 +19,8 @@ pub struct ContextMenu {
     pub rect: Rect,
     pub items: Vec<MenuItem>,
     pub hovered: Option<usize>,
+    /// Cuánto se desplegó (0 a 1).
+    pub open: f32,
 }
 
 fn height(item: &MenuItem) -> f32 {
@@ -31,7 +33,7 @@ impl ContextMenu {
         let h = items.iter().map(height).sum::<f32>() + 2.0 * PAD;
         let x = x.min(bounds.right() - WIDTH).max(bounds.x);
         let y = y.min(bounds.bottom() - h).max(bounds.y);
-        ContextMenu { rect: Rect::new(x, y, WIDTH, h), items, hovered: None }
+        ContextMenu { rect: Rect::new(x, y, WIDTH, h), items, hovered: None, open: 1.0 }
     }
 
     pub fn item_rect(&self, index: usize) -> Rect {
@@ -71,6 +73,7 @@ impl ContextMenu {
 
     pub fn draw(&self, canvas: &mut Canvas, text: &mut TextEngine, fonts: UiFonts, theme: &UiTheme) {
         let scale = canvas.scale();
+        canvas.push_clip(Rect::new(self.rect.x - 1.0, self.rect.y - 1.0, self.rect.w + 2.0, (self.rect.h + 2.0) * self.open));
         canvas.fill_rect(self.rect, theme.panel);
         canvas.stroke_rounded_rect(self.rect, 0.0, 1.0, theme.accent);
         for (i, item) in self.items.iter().enumerate() {
@@ -92,6 +95,7 @@ impl ContextMenu {
             let y = r.y + (r.h - text.line_height(fonts.ui, 13.0, scale)) / 2.0;
             text.draw(canvas, fonts.ui, &label, r.x + 12.0, y, 13.0, color);
         }
+        canvas.pop_clip();
     }
 }
 
