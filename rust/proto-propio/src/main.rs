@@ -11,6 +11,7 @@ use proto_propio::screen::{Action, MainEvent, MainScreen, MenuAction, Texts, MEN
 use proto_propio::accounts_screen::{AccountsEvent, AccountsScreen, ACCOUNTS_SIZE};
 use proto_propio::dialogs::{DialogEvent, DialogScreen};
 use proto_propio::settings_screen::{SettingsEvent, SettingsScreen, SETTINGS_HEIGHT};
+use velin_core::services::sound::{self, ClickPlayer};
 use velin_core::models::{Account, AppSettings, Instance, ThemeDefinition};
 use velin_core::services::account_manager::{default_after_adding, AccountManager};
 use velin_core::services::cancel::CancelToken;
@@ -176,6 +177,8 @@ enum UserEvent {
     MicrosoftLogin(Result<MicrosoftAuthResult, String>),
     /// Terminó de duplicarse una instancia (nombre de la copia).
     Duplicated(Result<String, String>),
+    /// Se cerró el diálogo de elegir sonido (`None` = se canceló).
+    SoundChosen(Option<String>),
 }
 
 /// El idioma del sistema (por ejemplo "es-AR"), para elegir uno cuando el de `settings.json` no se puede usar.
@@ -222,6 +225,79 @@ fn open_target(target: &str) {
 }
 
 /// Abre una carpeta en el explorador de archivos del sistema.
+/// El número de ventana de Windows (0 si no hay), para que el diálogo quede encima de ella.
+fn window_handle(window: &Window) -> isize {
+    #[cfg(windows)]
+    {
+        if let Ok(handle) = window.window_handle() {
+            if let RawWindowHandle::Win32(h) = handle.as_raw() {
+                return h.hwnd.get();
+            }
+        }
+    }
+    let _ = window;
+    0
+}
+
+/// El diálogo "Abrir" de Windows, solo para WAV. `None` si se canceló.
+#[cfg(windows)]
+fn pick_wav(owner: isize) -> Option<String> {
+    /// `OPENFILENAMEW` de comdlg32.
+    #[repr(C)]
+    struct OpenFileName {
+        size: u32,
+        owner: isize,
+        instance: isize,
+        filter: *const u16,
+        custom_filter: *mut u16,
+        max_custom_filter: u32,
+        filter_index: u32,
+        file: *mut u16,
+        max_file: u32,
+        file_title: *mut u16,
+        max_file_title: u32,
+        initial_dir: *const u16,
+        title: *const u16,
+        flags: u32,
+        file_offset: u16,
+        file_extension: u16,
+        default_extension: *const u16,
+        custom_data: isize,
+        hook: *const std::ffi::c_void,
+        template_name: *const u16,
+        reserved_ptr: *const std::ffi::c_void,
+        reserved: u32,
+        flags_ex: u32,
+    }
+    #[link(name = "comdlg32")]
+    extern "system" {
+        fn GetOpenFileNameW(data: *mut OpenFileName) -> i32;
+    }
+    const OFN_NOCHANGEDIR: u32 = 0x8;
+    const OFN_PATHMUSTEXIST: u32 = 0x800;
+    const OFN_FILEMUSTEXIST: u32 = 0x1000;
+    let filter: Vec<u16> = "WAV (*.wav)\0*.wav\0\0".encode_utf16().collect();
+    let mut file = vec![0u16; 1024];
+    // SAFETY: todo en cero es válido para esta estructura; los punteros apuntan a búferes que viven durante la llamada.
+    let chosen = unsafe {
+        let mut data: OpenFileName = std::mem::zeroed();
+        data.size = std::mem::size_of::<OpenFileName>() as u32;
+        data.owner = owner;
+        data.filter = filter.as_ptr();
+        data.file = file.as_mut_ptr();
+        data.max_file = file.len() as u32;
+        data.flags = OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST | OFN_FILEMUSTEXIST;
+        GetOpenFileNameW(&mut data) != 0
+    };
+    let end = file.iter().position(|&c| c == 0).unwrap_or(0);
+    (chosen && end > 0).then(|| String::from_utf16_lossy(&file[..end]))
+}
+
+#[cfg(not(windows))]
+fn pick_wav(_owner: isize) -> Option<String> {
+    None
+}
+
 fn open_folder(path: &std::path::Path) {
     #[cfg(windows)]
     let _ = std::process::Command::new("explorer").arg(path).spawn();
@@ -502,6 +578,11 @@ struct App {
     login_cancel: Option<CancelToken>,
     /// Se está duplicando una instancia en otro hilo.
     copying: bool,
+    click: ClickPlayer,
+    /// Aparte, para que "Probar" no cambie el sonido guardado.
+    preview: ClickPlayer,
+    /// El diálogo de elegir sonido está abierto.
+    choosing_sound: bool,
 }
 
 impl App {
@@ -521,6 +602,8 @@ impl App {
         let mut text = TextEngine::new();
         let fonts = load_fonts(&paths, &mut text);
 
+        let click = ClickPlayer::new();
+        click.set(&app_settings.click_sound_path, app_settings.click_volume);
         let screen = App::build_main_screen(&loc, &ui_theme, &app_settings);
 
         let mut app = App {
@@ -549,6 +632,9 @@ impl App {
             close_requested: false,
             login_cancel: None,
             copying: false,
+            click,
+            preview: ClickPlayer::new(),
+            choosing_sound: false,
         };
         let group = app.app_settings.group_filter.clone();
         app.reload_instances(None, Some(group));
@@ -727,6 +813,20 @@ impl App {
 
     fn on_user_event(&mut self, event: UserEvent) {
         match event {
+            UserEvent::SoundChosen(path) => {
+                self.choosing_sound = false;
+                if let Some(path) = path {
+                    let valid = std::fs::read(&path).ok().map_or(false, |b| sound::parse_wav(&b).is_some());
+                    if let Some(s) = self.settings_mut() {
+                        if valid {
+                            s.set_sound_path(&path);
+                            s.set_message("");
+                        } else {
+                            s.set_message("Ese archivo no es un WAV que Velin pueda usar.");
+                        }
+                    }
+                }
+            }
             UserEvent::Duplicated(result) => {
                 self.copying = false;
                 match result {
@@ -974,6 +1074,9 @@ impl App {
     // ───────── Menú del clic derecho ─────────
 
     fn on_menu(&mut self, action: MenuAction) {
+        if self.app_settings.click_sound_enabled {
+            self.click.play();
+        }
         let Some(instance) = self.selected_instance().cloned() else {
             return;
         };
@@ -1242,6 +1345,25 @@ impl App {
     fn handle_settings_events(&mut self, id: WindowId, events: Vec<SettingsEvent>) {
         for event in events {
             match event {
+                SettingsEvent::TestSound => {
+                    if let Some((path, volume)) = self.settings_mut().map(|s| s.sound_choice()) {
+                        self.preview.preview(&path, volume);
+                    }
+                }
+                SettingsEvent::ChooseSound => {
+                    if !self.choosing_sound {
+                        self.choosing_sound = true;
+                        let owner = self.children.iter().find(|c| c.win.window.id() == id).map_or(0, |c| window_handle(&c.win.window));
+                        let proxy = Mutex::new(self.proxy.clone());
+                        // En otro hilo: el diálogo de Windows frena todo hasta que se cierra.
+                        std::thread::spawn(move || {
+                            let path = pick_wav(owner);
+                            if let Ok(p) = proxy.lock() {
+                                let _ = p.send_event(UserEvent::SoundChosen(path));
+                            }
+                        });
+                    }
+                }
                 SettingsEvent::DragWindow => self.drag_child(id),
                 SettingsEvent::Minimize => self.minimize_all(),
                 SettingsEvent::Close => {
@@ -1309,6 +1431,7 @@ impl App {
         match settings::save(&self.paths, &new_settings) {
             Ok(()) => {
                 self.app_settings = new_settings;
+                self.click.set(&self.app_settings.click_sound_path, self.app_settings.click_volume);
                 let code = language::effective_code(&self.app_settings.language, &self.languages, system_culture().as_deref());
                 self.loc = Localization::load(Some(&code), &self.paths.built_in_lang_dir(), &self.paths.user_lang_dir());
                 self.ui_theme = self.theme_named(&self.app_settings.theme_name.clone());
@@ -1535,6 +1658,7 @@ impl App {
                 let mut ctx = TextCtx { text: &mut self.text, fonts: self.fonts, scale, clipboard: &mut self.clipboard };
                 self.children[i].kind.key(&mut ctx, &key, mods)
             };
+            self.play_click();
             self.handle_child_events(id, events);
         } else {
             let scale = self.main.as_ref().map(|m| m.window.scale_factor() as f32).unwrap_or(1.0);
@@ -1542,6 +1666,7 @@ impl App {
                 let mut ctx = TextCtx { text: &mut self.text, fonts: self.fonts, scale, clipboard: &mut self.clipboard };
                 self.screen.key(&mut ctx, &key, mods)
             };
+            self.play_click();
             self.handle_main_events(events);
         }
         self.redraw_if_damaged();
@@ -1621,6 +1746,8 @@ impl App {
                 }
                 ElementState::Released => self.children[i].kind.mouse_up(x, y),
             };
+            // Antes de atender los eventos: así "Probar" suena por encima del clic.
+            self.play_click();
             self.handle_child_events(id, events);
         } else if self.main.as_ref().map_or(false, |m| m.window.id() == id) {
             let scale = self.main.as_ref().map(|m| m.window.scale_factor() as f32).unwrap_or(1.0);
@@ -1632,9 +1759,17 @@ impl App {
                 }
                 ElementState::Released => self.screen.mouse_up(x, y),
             };
+            self.play_click();
             self.handle_main_events(events);
         }
         self.redraw_if_damaged();
+    }
+
+    /// Toca el clic si se apretó un botón (y el sonido está activado).
+    fn play_click(&mut self) {
+        if velin_ui::take_click() && self.app_settings.click_sound_enabled {
+            self.click.play();
+        }
     }
 
     fn on_wheel(&mut self, id: WindowId, lines: f32) {

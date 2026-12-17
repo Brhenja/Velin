@@ -449,5 +449,10 @@
  "sort_mods_oldest": "En eski",
  "sort_mods_enabled": "Etkin olanlar önce",
  "sort_mods_disabled": "Devre dışı olanlar önce",
- "lang.name": "Türkçe"
+ "lang.name": "Türkçe",
+  "snd_click1": "Tık 1",
+  "snd_click2": "Tık 2",
+  "snd_test": "Dene",
+  "snd_reset": "Sıfırla",
+  "snd_volume": "Ses düzeyi: %{0}"
 }

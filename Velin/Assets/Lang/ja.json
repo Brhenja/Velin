@@ -449,5 +449,10 @@
  "sort_mods_oldest": "古い順",
  "sort_mods_enabled": "有効を先に",
  "sort_mods_disabled": "無効を先に",
- "lang.name": "日本語"
+ "lang.name": "日本語",
+  "snd_click1": "クリック 1",
+  "snd_click2": "クリック 2",
+  "snd_test": "テスト",
+  "snd_reset": "リセット",
+  "snd_volume": "音量: {0}%"
 }

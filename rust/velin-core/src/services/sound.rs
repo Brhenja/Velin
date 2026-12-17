@@ -9,6 +9,10 @@ use std::sync::{Arc, Mutex};
 /// El sonido que trae Velin (el mismo `click.wav` de la versión en C#).
 pub const BUILT_IN_CLICK: &[u8] = include_bytes!("../../../../Velin/Assets/click.wav");
 
+/// El segundo sonido que trae Velin, y el valor de `ClickSoundPath` que lo elige ("" es el primero).
+pub const BUILT_IN_CLICK_2: &[u8] = include_bytes!("../../../../Velin/Assets/click2.wav");
+pub const SECOND_CLICK: &str = "builtin:2";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WavInfo {
     pub channels: u16,
@@ -82,6 +86,9 @@ pub fn with_volume(bytes: &[u8], volume_percent: i32) -> Vec<u8> {
 
 /// Lo que se va a tocar: el archivo elegido (o el que trae Velin si no hay uno o no se puede leer) con el volumen aplicado.
 pub fn prepare_click(custom_path: &str, volume_percent: i32) -> Vec<u8> {
+    if custom_path.trim() == SECOND_CLICK {
+        return with_volume(BUILT_IN_CLICK_2, volume_percent);
+    }
     let custom = if custom_path.trim().is_empty() { None } else { std::fs::read(custom_path.trim()).ok().filter(|b| parse_wav(b).is_some()) };
     match custom {
         Some(bytes) => with_volume(&bytes, volume_percent),
@@ -194,6 +201,8 @@ mod tests {
     fn el_sonido_que_trae_velin_es_un_wav_valido() {
         let info = parse_wav(BUILT_IN_CLICK).expect("click.wav tiene que ser un WAV");
         assert!(info.data_len > 0 && info.channels >= 1);
+        assert!(parse_wav(BUILT_IN_CLICK_2).is_some());
+        assert_eq!(prepare_click(SECOND_CLICK, 100), BUILT_IN_CLICK_2.to_vec());
     }
 
     #[test]

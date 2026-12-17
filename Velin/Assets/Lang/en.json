@@ -449,5 +449,10 @@
  "sort_mods_oldest": "Oldest",
  "sort_mods_enabled": "Enabled first",
  "sort_mods_disabled": "Disabled first",
- "lang.name": "English"
+ "lang.name": "English",
+  "snd_click1": "Click 1",
+  "snd_click2": "Click 2",
+  "snd_test": "Test",
+  "snd_reset": "Reset",
+  "snd_volume": "Volume: {0}%"
 }

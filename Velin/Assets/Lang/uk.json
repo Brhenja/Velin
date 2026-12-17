@@ -449,5 +449,10 @@
  "sort_mods_oldest": "Спочатку старі",
  "sort_mods_enabled": "Спочатку ввімкнені",
  "sort_mods_disabled": "Спочатку вимкнені",
- "lang.name": "Українська"
+ "lang.name": "Українська",
+  "snd_click1": "Клац 1",
+  "snd_click2": "Клац 2",
+  "snd_test": "Перевірити",
+  "snd_reset": "Скинути",
+  "snd_volume": "Гучність: {0} %"
 }

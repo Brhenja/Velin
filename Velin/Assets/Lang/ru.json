@@ -449,5 +449,10 @@
  "sort_mods_oldest": "Старые сначала",
  "sort_mods_enabled": "Включённые сначала",
  "sort_mods_disabled": "Выключенные сначала",
- "lang.name": "Русский"
+ "lang.name": "Русский",
+  "snd_click1": "Щелчок 1",
+  "snd_click2": "Щелчок 2",
+  "snd_test": "Проверить",
+  "snd_reset": "Сбросить",
+  "snd_volume": "Громкость: {0} %"
 }

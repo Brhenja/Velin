@@ -449,5 +449,10 @@
  "sort_mods_oldest": "Älteste",
  "sort_mods_enabled": "Aktivierte zuerst",
  "sort_mods_disabled": "Deaktivierte zuerst",
- "lang.name": "Deutsch"
+ "lang.name": "Deutsch",
+  "snd_click1": "Klick 1",
+  "snd_click2": "Klick 2",
+  "snd_test": "Testen",
+  "snd_reset": "Zurücksetzen",
+  "snd_volume": "Lautstärke: {0} %"
 }

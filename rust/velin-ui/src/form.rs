@@ -381,7 +381,7 @@ impl Form {
             if let Control::Button(b) = &mut self.controls[i].1 {
                 b.pressed = false;
                 if b.rect.contains(x, y) {
-                    events.push(FormEvent::Activated(id));
+                    events.push(activated(id));
                 }
             }
             self.mark_control(i);
@@ -448,7 +448,7 @@ impl Form {
             }
             Control::Button(b) => {
                 if *key == Key::Enter || matches!(key, Key::Char(s) if s == " ") {
-                    events.push(FormEvent::Activated(id.clone()));
+                    events.push(activated(id.clone()));
                     handled = KeyResult::Handled;
                     b.pressed = false;
                 }
@@ -573,6 +573,19 @@ fn wrap_text(text: &mut TextEngine, font: crate::text::FontId, content: &str, si
         lines.push(current);
     }
     lines.into_iter().map(|l| text.ellipsize(font, &l, size, scale, width)).collect()
+}
+
+/// Se apretó un botón desde la última consulta (para el sonido del clic).
+static CLICKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn activated(id: String) -> FormEvent {
+    CLICKED.store(true, std::sync::atomic::Ordering::Relaxed);
+    FormEvent::Activated(id)
+}
+
+/// true una sola vez por cada botón apretado.
+pub fn take_click() -> bool {
+    CLICKED.swap(false, std::sync::atomic::Ordering::Relaxed)
 }
 
 #[cfg(test)]
