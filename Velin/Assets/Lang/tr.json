@@ -452,7 +452,7 @@
  "lang.name": "Türkçe",
   "snd_click1": "Tık 1",
   "snd_click2": "Tık 2",
-  "snd_test": "Dene",
+  "snd_saved": "Seslerin",
   "snd_reset": "Sıfırla",
   "snd_volume": "Ses düzeyi: %{0}"
 }

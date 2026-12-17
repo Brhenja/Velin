@@ -579,8 +579,6 @@ struct App {
     /// Se está duplicando una instancia en otro hilo.
     copying: bool,
     click: ClickPlayer,
-    /// Aparte, para que "Probar" no cambie el sonido guardado.
-    preview: ClickPlayer,
     /// El diálogo de elegir sonido está abierto.
     choosing_sound: bool,
 }
@@ -633,7 +631,6 @@ impl App {
             login_cancel: None,
             copying: false,
             click,
-            preview: ClickPlayer::new(),
             choosing_sound: false,
         };
         let group = app.app_settings.group_filter.clone();
@@ -816,13 +813,16 @@ impl App {
             UserEvent::SoundChosen(path) => {
                 self.choosing_sound = false;
                 if let Some(path) = path {
-                    let valid = std::fs::read(&path).ok().map_or(false, |b| sound::parse_wav(&b).is_some());
+                    let result = sound::import_sound(&self.paths.data_dir().join("sounds"), std::path::Path::new(&path));
                     if let Some(s) = self.settings_mut() {
-                        if valid {
-                            s.set_sound_path(&path);
-                            s.set_message("");
-                        } else {
-                            s.set_message("Ese archivo no es un WAV que Velin pueda usar.");
+                        match result {
+                            Ok(saved) => {
+                                s.set_sound_path(&saved.to_string_lossy());
+                                s.refresh_saved();
+                                s.set_message("");
+                                self.apply_sound();
+                            }
+                            Err(e) => s.set_message(&e),
                         }
                     }
                 }
@@ -1342,11 +1342,7 @@ impl App {
     fn handle_settings_events(&mut self, id: WindowId, events: Vec<SettingsEvent>) {
         for event in events {
             match event {
-                SettingsEvent::TestSound => {
-                    if let Some((path, volume)) = self.settings_mut().map(|s| s.sound_choice()) {
-                        self.preview.preview(&path, volume);
-                    }
-                }
+                SettingsEvent::SoundChanged => self.apply_sound(),
                 SettingsEvent::ChooseSound => {
                     if !self.choosing_sound {
                         self.choosing_sound = true;
@@ -1731,7 +1727,7 @@ impl App {
     fn on_mouse_button(&mut self, id: WindowId, state: ElementState) {
         let now = self.now_ms();
         let mods = self.mods;
-        // Suena al tocar en cualquier lado. "Probar" actúa al soltar, así que su sonido queda por encima.
+        // Suena al tocar en cualquier lado.
         if state == ElementState::Pressed {
             self.play_click();
         }
@@ -1759,6 +1755,23 @@ impl App {
             self.handle_main_events(events);
         }
         self.redraw_if_damaged();
+    }
+
+    /// Aplica y guarda el sonido elegido en Ajustes, y lo hace sonar.
+    fn apply_sound(&mut self) {
+        let Some((enabled, path, volume)) = self.settings_mut().map(|s| s.sound_choice()) else {
+            return;
+        };
+        self.app_settings.click_sound_enabled = enabled;
+        self.app_settings.click_sound_path = path;
+        self.app_settings.click_volume = volume;
+        if let Err(e) = settings::save(&self.paths, &self.app_settings) {
+            if let Some(s) = self.settings_mut() {
+                s.set_message(&e.to_string());
+            }
+        }
+        self.click.set(&self.app_settings.click_sound_path, volume);
+        self.play_click();
     }
 
     fn play_click(&self) {

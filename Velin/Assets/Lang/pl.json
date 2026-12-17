@@ -452,7 +452,7 @@
  "lang.name": "Polski",
   "snd_click1": "Klik 1",
   "snd_click2": "Klik 2",
-  "snd_test": "Testuj",
+  "snd_saved": "Twoje dźwięki",
   "snd_reset": "Przywróć",
   "snd_volume": "Głośność: {0}%"
 }

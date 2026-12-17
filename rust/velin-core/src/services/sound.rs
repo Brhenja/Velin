@@ -4,6 +4,7 @@
 //! En Windows los clics se superponen: se usan varias voces de `waveOut` (winmm), sin hilos ni librerías. Si el formato no se puede
 //! abrir así, se toca con `PlaySound`, que corta el sonido anterior.
 
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 /// El sonido que trae Velin (el mismo `click.wav` de la versión en C#).
@@ -84,16 +85,91 @@ pub fn with_volume(bytes: &[u8], volume_percent: i32) -> Vec<u8> {
     out
 }
 
+/// Copia del WAV sin el silencio del principio y del final, para que el clic suene apenas se toca. Solo PCM de 16 bits; lo demás
+/// (o un archivo todo en silencio) queda igual.
+pub fn trim_silence(bytes: &[u8]) -> Vec<u8> {
+    let Some(info) = parse_wav(bytes).filter(|i| i.format == 1 && i.bits == 16 && i.channels > 0) else {
+        return bytes.to_vec();
+    };
+    let data = &bytes[info.data_start..info.data_start + info.data_len];
+    let frame = usize::from(info.channels) * 2;
+    let level = |s: &[u8]| i32::from(i16::from_le_bytes([s[0], s[1]])).abs();
+    // "Silencio" es menos del 2 % del pico del propio archivo.
+    let threshold = (data.chunks_exact(2).map(level).max().unwrap_or(0) / 50).max(32);
+    let loud = |f: &[u8]| f.chunks_exact(2).any(|s| level(s) > threshold);
+    let Some(first) = data.chunks_exact(frame).position(loud) else {
+        return bytes.to_vec();
+    };
+    let last = data.chunks_exact(frame).rposition(loud).unwrap_or(first);
+    // Un margen mínimo (1 ms antes, 5 ms después) para no cortar el golpe ni la cola.
+    let ms = info.sample_rate as usize / 1000;
+    let start = first.saturating_sub(ms) * frame;
+    let end = (last + 1 + 5 * ms).min(data.len() / frame) * frame;
+    let body = &data[start..end];
+    let mut out = Vec::with_capacity(44 + body.len());
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&(36 + body.len() as u32).to_le_bytes());
+    out.extend_from_slice(b"WAVEfmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&info.channels.to_le_bytes());
+    out.extend_from_slice(&info.sample_rate.to_le_bytes());
+    out.extend_from_slice(&info.sample_rate.wrapping_mul(frame as u32).to_le_bytes());
+    out.extend_from_slice(&(frame as u16).to_le_bytes());
+    out.extend_from_slice(&16u16.to_le_bytes());
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+    out.extend_from_slice(body);
+    out
+}
+
+/// Los WAV guardados en la carpeta de sonidos, por nombre.
+pub fn saved_sounds(dir: &Path) -> Vec<PathBuf> {
+    let mut found: Vec<PathBuf> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.is_file() && p.extension().map_or(false, |x| x.eq_ignore_ascii_case("wav")))
+        .collect();
+    found.sort_by_key(|p| p.to_string_lossy().to_lowercase());
+    found
+}
+
+/// Guarda una copia del WAV elegido en la carpeta de sonidos y devuelve dónde quedó. Si ya estaba, no lo duplica; si hay otro
+/// distinto con el mismo nombre, le agrega un número.
+pub fn import_sound(dir: &Path, source: &Path) -> Result<PathBuf, String> {
+    let bytes = std::fs::read(source).map_err(|e| format!("No se pudo leer el archivo: {e}"))?;
+    if parse_wav(&bytes).is_none() {
+        return Err("Ese archivo no es un WAV que Velin pueda usar.".to_string());
+    }
+    std::fs::create_dir_all(dir).map_err(|e| format!("No se pudo guardar el sonido: {e}"))?;
+    let stem = source.file_stem().map_or_else(|| "sonido".to_string(), |s| s.to_string_lossy().to_string());
+    let mut n = 1;
+    loop {
+        let name = if n == 1 { format!("{stem}.wav") } else { format!("{stem} ({n}).wav") };
+        let target = dir.join(name);
+        if !target.exists() {
+            std::fs::write(&target, &bytes).map_err(|e| format!("No se pudo guardar el sonido: {e}"))?;
+            return Ok(target);
+        }
+        if std::fs::read(&target).map_or(false, |old| old == bytes) {
+            return Ok(target);
+        }
+        n += 1;
+    }
+}
+
 /// Lo que se va a tocar: el archivo elegido (o el que trae Velin si no hay uno o no se puede leer) con el volumen aplicado.
 pub fn prepare_click(custom_path: &str, volume_percent: i32) -> Vec<u8> {
-    if custom_path.trim() == SECOND_CLICK {
-        return with_volume(BUILT_IN_CLICK_2, volume_percent);
-    }
-    let custom = if custom_path.trim().is_empty() { None } else { std::fs::read(custom_path.trim()).ok().filter(|b| parse_wav(b).is_some()) };
-    match custom {
-        Some(bytes) => with_volume(&bytes, volume_percent),
-        None => with_volume(BUILT_IN_CLICK, volume_percent),
-    }
+    let path = custom_path.trim();
+    let bytes = if path == SECOND_CLICK {
+        Some(BUILT_IN_CLICK_2.to_vec())
+    } else if path.is_empty() {
+        None
+    } else {
+        std::fs::read(path).ok().filter(|b| parse_wav(b).is_some())
+    };
+    with_volume(&trim_silence(bytes.as_deref().unwrap_or(BUILT_IN_CLICK)), volume_percent)
 }
 
 /// Reproduce sonidos. Guarda el último sonido armado (y los anteriores por un rato) porque Windows lee de la memoria mientras suena.
@@ -137,12 +213,6 @@ impl ClickPlayer {
             }
             play_memory(&sound);
         }
-    }
-
-    /// Toca una vista previa sin cambiar el sonido guardado (para el botón "Probar" de Ajustes).
-    pub fn preview(&self, custom_path: &str, volume_percent: i32) {
-        self.set(custom_path, volume_percent);
-        self.play();
     }
 }
 
@@ -357,7 +427,7 @@ mod tests {
         let info = parse_wav(BUILT_IN_CLICK).expect("click.wav tiene que ser un WAV");
         assert!(info.data_len > 0 && info.channels >= 1);
         assert!(parse_wav(BUILT_IN_CLICK_2).is_some());
-        assert_eq!(prepare_click(SECOND_CLICK, 100), BUILT_IN_CLICK_2.to_vec());
+        assert_eq!(prepare_click(SECOND_CLICK, 100), trim_silence(BUILT_IN_CLICK_2));
     }
 
     #[test]
@@ -385,6 +455,35 @@ mod tests {
     }
 
     #[test]
+    fn saca_el_silencio_de_las_puntas() {
+        // A 44100 Hz el margen es de 44 muestras antes y 220 después.
+        let mut samples = vec![0i16; 1000];
+        samples.push(8000);
+        samples.extend(vec![0i16; 1000]);
+        let trimmed = samples_of(&trim_silence(&wav(&samples)));
+        assert_eq!((trimmed.len(), trimmed[44]), (44 + 1 + 220, 8000));
+        // Todo en silencio: queda como estaba.
+        let mute = wav(&[0; 10]);
+        assert_eq!(trim_silence(&mute), mute);
+    }
+
+    #[test]
+    fn guarda_los_sonidos_sin_duplicarlos() {
+        let dir = temp_dir("guardados");
+        let source = dir.join("mio.wav");
+        std::fs::write(&source, wav(&[1, 2])).unwrap();
+        let store = dir.join("sounds");
+        let first = import_sound(&store, &source).unwrap();
+        assert_eq!(import_sound(&store, &source).unwrap(), first);
+        std::fs::write(&source, wav(&[3, 4])).unwrap();
+        let second = import_sound(&store, &source).unwrap();
+        assert_ne!(first, second);
+        assert_eq!(saved_sounds(&store).len(), 2);
+        std::fs::write(&source, b"no").unwrap();
+        assert!(import_sound(&store, &source).is_err());
+    }
+
+    #[test]
     fn elige_el_archivo_propio_o_el_de_velin() {
         let dir = temp_dir("sonido");
         let propio = dir.join("mio.wav");
@@ -394,7 +493,7 @@ mod tests {
         assert_eq!(samples_of(&prepare_click(&ruta, 25)), vec![1000, -1000]);
         // Sin ruta, con una que no existe o con un archivo que no es WAV: el de Velin.
         let de_velin = prepare_click("", 100);
-        assert_eq!(de_velin, BUILT_IN_CLICK.to_vec());
+        assert_eq!(de_velin, trim_silence(BUILT_IN_CLICK));
         assert_eq!(prepare_click(&dir.join("no-existe.wav").to_string_lossy(), 100), de_velin);
         let falso = dir.join("falso.wav");
         std::fs::write(&falso, b"no soy un wav").unwrap();
@@ -409,7 +508,7 @@ mod tests {
             player.set("", volume);
         }
         assert!(player.retired.lock().unwrap().len() <= 4);
-        player.preview("", 0); // volumen 0: silencioso, pero no falla
+        player.set("", 0); // volumen 0: silencioso, pero no falla
         // Muchos clics seguidos tampoco (con o sin placa de sonido).
         for _ in 0..30 {
             player.play();

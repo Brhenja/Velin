@@ -452,7 +452,7 @@
  "lang.name": "Português (Brasil)",
   "snd_click1": "Clique 1",
   "snd_click2": "Clique 2",
-  "snd_test": "Testar",
+  "snd_saved": "Seus sons",
   "snd_reset": "Restaurar",
   "snd_volume": "Volume: {0}%"
 }

@@ -7,7 +7,7 @@ use velin_core::models::{AppSettings, ThemeDefinition};
 use velin_core::services::font_choices::{self, normalize_ui_style, UI_STYLE_LEGACY, UI_STYLE_NEW};
 use velin_core::services::language::{self, LanguageInfo, Localization};
 use velin_core::services::paths::Paths;
-use velin_core::services::sound::SECOND_CLICK;
+use velin_core::services::sound::{saved_sounds, SECOND_CLICK};
 use velin_core::services::{app_info, cache};
 use velin_ui::{
     Button, ButtonStyle, Canvas, Checkbox, Control, Dropdown, Form, FormEvent, InputFilter, Key, ListView, Modifiers, Rect, RgbaImage, TextBox, TextCtx, TextEngine,
@@ -39,7 +39,6 @@ pub const ID_CLICK: &str = "click";
 pub const ID_SOUND_1: &str = "sound_1";
 pub const ID_SOUND_2: &str = "sound_2";
 pub const ID_SOUND_FILE: &str = "sound_file";
-pub const ID_SOUND_TEST: &str = "sound_test";
 pub const ID_SOUND_RESET: &str = "sound_reset";
 
 const SECTION_SOUND: usize = 4;
@@ -78,8 +77,8 @@ pub enum SettingsEvent {
     LanguageChanged,
     OpenUrl(String),
     OpenDataFolder,
-    /// Tocar el sonido elegido (todavía sin guardar).
-    TestSound,
+    /// Cambió algo del sonido: se aplica y se guarda en el acto.
+    SoundChanged,
     /// Abrir el diálogo para elegir un WAV.
     ChooseSound,
 }
@@ -118,6 +117,13 @@ pub struct SettingsScreen {
     /// Nombres de los dos sonidos de Velin y el texto "Volumen: {0} %".
     sound_names: [String; 2],
     volume_template: String,
+    saved_label: String,
+    saved_paths: Vec<String>,
+    saved: ListView,
+}
+
+fn saved_area() -> Rect {
+    px(0.0, 222.0, 456.0, 224.0)
 }
 
 fn volume_bar() -> Rect {
@@ -258,8 +264,7 @@ impl SettingsScreen {
         sound.add(ID_SOUND_1, small(0.0, 58.0, 110.0, &loc.t("snd_click1")));
         sound.add(ID_SOUND_2, small(118.0, 58.0, 110.0, &loc.t("snd_click2")));
         sound.add(ID_SOUND_FILE, small(236.0, 58.0, 160.0, &loc.t("btn_browse")));
-        sound.add(ID_SOUND_TEST, small(0.0, 96.0, 110.0, &loc.t("snd_test")));
-        sound.add(ID_SOUND_RESET, small(118.0, 96.0, 110.0, &loc.t("snd_reset")));
+        sound.add(ID_SOUND_RESET, small(0.0, 96.0, 110.0, &loc.t("snd_reset")));
 
         // ───── Red y datos ─────
         let mut network = new_panel();
@@ -309,7 +314,11 @@ impl SettingsScreen {
             dragging_volume: false,
             sound_names: [loc.t("snd_click1"), loc.t("snd_click2")],
             volume_template: loc.t("snd_volume"),
+            saved_label: loc.t("snd_saved"),
+            saved_paths: Vec::new(),
+            saved: ListView::new(saved_area(), Vec::new()),
         };
+        screen.refresh_saved();
         screen.refresh_cache_text();
         screen
     }
@@ -347,13 +356,35 @@ impl SettingsScreen {
     // ───────── Sonido ─────────
 
     /// El sonido y el volumen elegidos en la pantalla.
-    pub fn sound_choice(&self) -> (String, i32) {
-        (self.sound_path.clone(), self.volume)
+    pub fn sound_choice(&self) -> (bool, String, i32) {
+        let enabled = self.panels[SECTION_SOUND].checked(ID_CLICK).unwrap_or(true);
+        (enabled, self.sound_path.clone(), self.volume)
     }
 
     pub fn set_sound_path(&mut self, path: &str) {
         self.sound_path = path.to_string();
+        self.saved.selected = self.saved_paths.iter().position(|p| p == path);
         self.base.mark(px(0.0, 30.0, 456.0, 22.0));
+        self.base.mark(saved_area().inset(-2.0));
+    }
+
+    /// Vuelve a leer los sonidos guardados (y suma el elegido si está en otro lado, por ejemplo de una versión anterior).
+    pub fn refresh_saved(&mut self) {
+        let mut paths: Vec<String> = saved_sounds(&self.paths.data_dir().join("sounds")).iter().map(|p| p.to_string_lossy().to_string()).collect();
+        let current = self.sound_path.clone();
+        if !current.is_empty() && current != SECOND_CLICK && !paths.contains(&current) && std::path::Path::new(&current).is_file() {
+            paths.push(current.clone());
+        }
+        let names = paths.iter().map(|p| std::path::Path::new(p).file_stem().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()).collect();
+        let mut list = ListView::new(saved_area(), names);
+        list.row_height = 28.0;
+        list.panel_style = true;
+        self.saved_paths = paths;
+        self.saved = list;
+        self.set_sound_path(&current);
+        if let Some(i) = self.saved.selected {
+            self.saved.ensure_visible(i);
+        }
     }
 
     fn drag_volume(&mut self, x: f32) {
@@ -509,20 +540,27 @@ impl SettingsScreen {
                         cache::clear(&self.paths.cache_dir());
                         self.refresh_cache_text();
                     }
-                    ID_SOUND_1 => self.set_sound_path(""),
-                    ID_SOUND_2 => self.set_sound_path(SECOND_CLICK),
+                    ID_SOUND_1 => {
+                        self.set_sound_path("");
+                        out.push(SettingsEvent::SoundChanged);
+                    }
+                    ID_SOUND_2 => {
+                        self.set_sound_path(SECOND_CLICK);
+                        out.push(SettingsEvent::SoundChanged);
+                    }
                     ID_SOUND_FILE => out.push(SettingsEvent::ChooseSound),
-                    ID_SOUND_TEST => out.push(SettingsEvent::TestSound),
                     ID_SOUND_RESET => {
                         self.set_sound_path("");
                         self.volume = DEFAULT_VOLUME;
                         self.base.mark(px(0.0, 140.0, 272.0, 50.0));
+                        out.push(SettingsEvent::SoundChanged);
                     }
                     _ => {}
                 },
                 FormEvent::Changed(id) => match id.as_str() {
                     ID_THEME => out.push(SettingsEvent::ThemeChanged),
                     ID_LANGUAGE => out.push(SettingsEvent::LanguageChanged),
+                    ID_CLICK => out.push(SettingsEvent::SoundChanged),
                     _ => {}
                 },
             }
@@ -591,6 +629,14 @@ impl SettingsScreen {
             return Vec::new();
         }
 
+        if self.section == SECTION_SOUND {
+            if let Some(row) = self.saved.row_at(x, y) {
+                let Some(path) = self.saved_paths.get(row).cloned() else { return Vec::new() };
+                self.set_sound_path(&path);
+                return vec![SettingsEvent::SoundChanged];
+            }
+        }
+
         if panel_area().contains(x, y) {
             let events = self.panels[self.section].mouse_down(ctx, x, y, mods, now_ms);
             self.convert(events)
@@ -608,10 +654,10 @@ impl SettingsScreen {
             Some(TitleHit::Close) => return vec![SettingsEvent::Close],
             _ => {}
         }
-        // Al soltar el deslizador se escucha cómo quedó.
+        // El volumen se aplica al soltar el deslizador.
         if self.dragging_volume {
             self.dragging_volume = false;
-            return vec![SettingsEvent::TestSound];
+            return vec![SettingsEvent::SoundChanged];
         }
         let mut events = self.panels[self.section].mouse_up(x, y);
         events.extend(self.base.mouse_up(x, y));
@@ -622,6 +668,10 @@ impl SettingsScreen {
         if self.panels[self.section].has_open_list() {
             self.panels[self.section].wheel(x, y, lines);
             return self.panels[self.section].has_damage();
+        }
+        if self.section == SECTION_SOUND && self.saved.rect.contains(x, y) && self.saved.wheel(lines) {
+            self.base.mark(saved_area().inset(-2.0));
+            return true;
         }
         false
     }
@@ -697,6 +747,11 @@ impl SettingsScreen {
                 let filled = bar.w * self.volume as f32 / 100.0;
                 canvas.fill_rounded_rect(Rect::new(track.x, track.y, filled, track.h), 3.0, theme.accent);
                 canvas.fill_circle(bar.x + filled, bar.y + 8.0, 7.0, theme.accent);
+                if !self.saved_paths.is_empty() {
+                    let title = px(0.0, 200.0, 456.0, 20.0);
+                    text.draw(canvas, fonts.plain, &self.saved_label, title.x, title.y, 13.0, theme.text);
+                    self.saved.draw(canvas, text, fonts, &theme);
+                }
             }
             if self.section == SECTION_NETWORK {
                 text.draw(canvas, fonts.plain, &self.cache_text, PANEL_X, 12.0 + TOP + 118.0, 13.0, theme.text);
