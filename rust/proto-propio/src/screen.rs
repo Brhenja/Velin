@@ -205,6 +205,7 @@ impl MainScreen {
         new_style: bool,
     ) -> MainScreen {
         let mut form = Form::new(theme);
+        form.animate = true;
 
         // Estilo nuevo: los botones +, − y engranaje van arriba de la lista, y el orden y el grupo bajan una fila.
         let combo_y = if new_style { 48.0 } else { 12.0 };
@@ -342,6 +343,16 @@ impl MainScreen {
         };
         self.close_menu();
         vec![MainEvent::Menu(action)]
+    }
+
+    // ───────── Animaciones ─────────
+
+    pub fn animating(&self) -> bool {
+        self.form.animating()
+    }
+
+    pub fn tick(&mut self, dt: f32) -> bool {
+        self.form.tick(dt)
     }
 
     // ───────── Estado ─────────

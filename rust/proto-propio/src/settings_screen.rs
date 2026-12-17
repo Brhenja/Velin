@@ -23,6 +23,7 @@ pub const ID_SPLASH: &str = "splash";
 pub const ID_CONFIRM_DELETE: &str = "confirm_delete";
 pub const ID_KEEP_OPEN: &str = "keep_open";
 pub const ID_CHECK_UPDATES: &str = "check_updates";
+pub const ID_ANIMATIONS: &str = "animations";
 pub const ID_RAM: &str = "ram";
 pub const ID_OPT_FLAGS: &str = "opt_flags";
 pub const ID_JVM_ARGS: &str = "jvm_args";
@@ -67,8 +68,8 @@ const SECTION_ABOUT: usize = 6;
 const NAV: [Option<usize>; 8] = [Some(0), Some(1), Some(3), Some(4), None, Some(2), Some(5), Some(6)];
 
 /// Lo que encuentra el buscador: clave del texto y sección donde está.
-const SEARCHABLE: [(&str, usize); 22] = [
-    ("lbl_language", 0), ("lbl_theme", 0), ("lbl_font", 0), ("lbl_ui_style", 0), ("chk_splash", 0), ("chk_check_updates", 0),
+const SEARCHABLE: [(&str, usize); 23] = [
+    ("lbl_language", 0), ("lbl_theme", 0), ("lbl_font", 0), ("lbl_ui_style", 0), ("chk_splash", 0), ("chk_check_updates", 0), ("chk_animations", 0),
     ("lbl_default_ram", 1), ("lbl_default_username", 1), ("chk_keep_open", 1), ("chk_confirm_delete", 1), ("chk_backup", 1),
     ("lbl_default_source", 3), ("lbl_cf_key", 3), ("chk_windows_file_manager", 3),
     ("chk_click", 4),
@@ -226,6 +227,7 @@ impl SettingsScreen {
         let new_panel = || {
             let mut f = Form::new(ui_theme.clone());
             f.background = false;
+            f.animate = true;
             f
         };
         let mut links: Vec<Link> = Vec::new();
@@ -267,6 +269,7 @@ impl SettingsScreen {
         g.add(ID_UI_STYLE, Control::Drop(Dropdown::new(px(0.0, 162.0, 220.0, 24.0), vec!["Velin New".to_string(), "Velin Legacy".to_string()], style_index)));
 
         g.add(ID_SPLASH, check(px(0.0, 206.0, 460.0, 24.0), &loc.t("chk_splash"), settings.show_splash));
+        g.add(ID_ANIMATIONS, check(px(0.0, 274.0, 460.0, 24.0), &loc.t("chk_animations"), settings.animations));
         g.add(ID_CHECK_UPDATES, check(px(0.0, 240.0, 460.0, 24.0), &loc.t("chk_check_updates"), settings.check_updates_on_start));
 
         // ───── Juego ─────
@@ -350,6 +353,7 @@ impl SettingsScreen {
 
         // ───── Lo de siempre: la lista de secciones y los botones de abajo ─────
         let mut base = Form::new(ui_theme);
+        base.animate = true;
         base.add(ID_CANCEL, Control::Button(Button::new(Rect::new(548.0, 492.0 + TOP, 100.0, 32.0), &loc.t("btn_close"), ButtonStyle::Normal).with_font_size(13.0)));
 
         let names = NAV.iter().map(|row| row.map_or_else(|| loc.t("nav_advanced"), |i| loc.t(SECTION_KEYS[i]))).collect();
@@ -597,6 +601,7 @@ impl SettingsScreen {
         s.show_splash = g.checked(ID_SPLASH).unwrap_or(s.show_splash);
         s.confirm_delete = game.checked(ID_CONFIRM_DELETE).unwrap_or(s.confirm_delete);
         s.keep_launcher_open = game.checked(ID_KEEP_OPEN).unwrap_or(s.keep_launcher_open);
+        s.animations = g.checked(ID_ANIMATIONS).unwrap_or(s.animations);
         s.check_updates_on_start = g.checked(ID_CHECK_UPDATES).unwrap_or(s.check_updates_on_start);
 
         if let Some(ram) = game.text_of(ID_RAM).and_then(|t| t.trim().parse::<i32>().ok()) {
@@ -734,6 +739,15 @@ impl SettingsScreen {
             }
         }
         out
+    }
+
+    pub fn animating(&self) -> bool {
+        self.base.animating() || self.panels[self.section].animating()
+    }
+
+    pub fn tick(&mut self, dt: f32) -> bool {
+        let base = self.base.tick(dt);
+        self.panels[self.section].tick(dt) || base
     }
 
     pub fn mouse_move(&mut self, ctx: &mut TextCtx, x: f32, y: f32) {

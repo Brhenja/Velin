@@ -345,24 +345,56 @@ mod fade {
         }
     }
 
-    pub fn reveal(window: &Window) {
+    pub fn set_alpha(window: &Window, alpha: u8) {
         if let Some(hwnd) = hwnd_of(window) {
             // SAFETY: igual que arriba.
             unsafe {
-                SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
+                SetLayeredWindowAttributes(hwnd, 0, alpha, LWA_ALPHA);
             }
         }
     }
 }
 
 #[cfg(windows)]
-use fade::{hide_until_drawn, reveal};
+use fade::{hide_until_drawn, set_alpha};
 
 #[cfg(not(windows))]
 fn hide_until_drawn(_window: &Window) {}
 
 #[cfg(not(windows))]
-fn reveal(_window: &Window) {}
+fn set_alpha(_window: &Window, _alpha: u8) {}
+
+/// Cuánto tarda una ventana en aparecer, y cada cuánto se dibuja mientras algo se anima.
+const APPEAR_MS: f32 = 120.0;
+const FRAME: Duration = Duration::from_millis(16);
+
+/// Muestra una ventana recién dibujada: de a poco, o de golpe sin animaciones.
+fn appear(win: &mut Win) {
+    if velin_ui::animations_enabled() {
+        win.fade = Some(0.0);
+    } else {
+        set_alpha(&win.window, 255);
+    }
+}
+
+/// Windows deja apagar las animaciones en "Accesibilidad": se respeta.
+#[cfg(windows)]
+fn system_allows_animations() -> bool {
+    #[link(name = "user32")]
+    extern "system" {
+        fn SystemParametersInfoW(action: u32, param: u32, data: *mut std::ffi::c_void, flags: u32) -> i32;
+    }
+    const SPI_GETCLIENTAREAANIMATION: u32 = 0x1042;
+    let mut on: i32 = 1;
+    // SAFETY: esta consulta escribe un BOOL en el puntero.
+    let ok = unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, (&mut on as *mut i32).cast(), 0) };
+    ok == 0 || on != 0
+}
+
+#[cfg(not(windows))]
+fn system_allows_animations() -> bool {
+    true
+}
 
 /// Una ventana del sistema con su superficie de dibujo.
 struct Win {
@@ -373,6 +405,8 @@ struct Win {
     /// Posición del mouse en unidades lógicas.
     mouse: (f32, f32),
     text_cursor: bool,
+    /// Mientras la ventana aparece: cuánto va (0 a 1).
+    fade: Option<f32>,
 }
 
 /// El contenido de una ventana hija (Ajustes o una ventanita).
@@ -581,6 +615,8 @@ struct App {
     click: ClickPlayer,
     /// El diálogo de elegir sonido está abierto.
     choosing_sound: bool,
+    /// Cuándo toca el próximo cuadro y cuándo fue el anterior (solo mientras algo se anima).
+    frame: Option<(Instant, Instant)>,
 }
 
 impl App {
@@ -602,6 +638,7 @@ impl App {
 
         let click = ClickPlayer::new();
         click.set(&app_settings.click_sound_path, app_settings.click_volume);
+        velin_ui::set_animations(app_settings.animations && system_allows_animations());
         let screen = App::build_main_screen(&loc, &ui_theme, &app_settings);
 
         let mut app = App {
@@ -632,6 +669,7 @@ impl App {
             copying: false,
             click,
             choosing_sound: false,
+            frame: None,
         };
         let group = app.app_settings.group_filter.clone();
         app.reload_instances(None, Some(group));
@@ -1216,7 +1254,7 @@ impl App {
         // Para escribir con métodos de entrada (por ejemplo japonés o chino) y recibir el texto ya compuesto.
         window.set_ime_allowed(true);
         window.request_redraw();
-        Some(Win { window, surface, force_full: true, mouse: (0.0, 0.0), text_cursor: false })
+        Some(Win { window, surface, force_full: true, mouse: (0.0, 0.0), text_cursor: false, fade: None })
     }
 
     /// Abre las ventanas hijas que quedaron pedidas.
@@ -1271,7 +1309,7 @@ impl App {
             let App { text, fonts, .. } = &mut *self;
             render(&mut win, None, |canvas, region| kind.draw(canvas, text, *fonts, region));
         }
-        reveal(&win.window);
+        appear(&mut win);
         win.window.focus_window();
         self.children.push(Child { win, kind });
     }
@@ -1423,6 +1461,7 @@ impl App {
             return false;
         }
         self.app_settings = new_settings;
+        velin_ui::set_animations(self.app_settings.animations && system_allows_animations());
         self.click.set(&self.app_settings.click_sound_path, self.app_settings.click_volume);
         let code = language::effective_code(&self.app_settings.language, &self.languages, system_culture().as_deref());
         self.loc = Localization::load(Some(&code), &self.paths.built_in_lang_dir(), &self.paths.user_lang_dir());
@@ -1631,6 +1670,59 @@ impl App {
         }
     }
 
+    // ───────── Animaciones ─────────
+
+    fn animating(&self) -> bool {
+        self.screen.animating()
+            || self.main.as_ref().map_or(false, |m| m.fade.is_some())
+            || self.children.iter().any(|c| c.win.fade.is_some() || matches!(&c.kind, ChildKind::Settings(s) if s.animating()))
+    }
+
+    /// Avanza todo `dt` milisegundos y pide redibujar lo que cambió.
+    fn tick_animations(&mut self, dt: f32) {
+        let step = |win: &mut Win| {
+            if let Some(t) = win.fade {
+                let t = (t + dt / APPEAR_MS).min(1.0);
+                set_alpha(&win.window, (t * 255.0) as u8);
+                win.fade = (t < 1.0).then_some(t);
+            }
+        };
+        if let Some(m) = self.main.as_mut() {
+            step(m);
+        }
+        for c in &mut self.children {
+            step(&mut c.win);
+            if let ChildKind::Settings(s) = &mut c.kind {
+                s.tick(dt);
+                c.win.window.request_redraw();
+            }
+        }
+        self.screen.tick(dt);
+        self.redraw_if_damaged();
+    }
+
+    /// Se llama después de cada tanda de eventos: dibuja el cuadro que toque y programa el siguiente.
+    fn run_frames(&mut self, event_loop: &ActiveEventLoop) {
+        if self.frame.is_none() && !self.animating() {
+            return;
+        }
+        let now = Instant::now();
+        let (mut due, last) = self.frame.unwrap_or((now + FRAME, now));
+        let mut previous = last;
+        if now >= due {
+            self.tick_animations(now.duration_since(last).as_secs_f32() * 1000.0);
+            previous = now;
+            due = now + FRAME;
+        }
+        if self.animating() {
+            self.frame = Some((due, previous));
+            event_loop.set_control_flow(ControlFlow::WaitUntil(due));
+        } else {
+            self.frame = None;
+            event_loop.set_control_flow(ControlFlow::WaitUntil(now + IDLE_TRIM));
+        }
+    }
+
     // ───────── Teclado y dibujo ─────────
 
     fn on_key(&mut self, id: WindowId, key: Key) {
@@ -1792,6 +1884,10 @@ impl App {
 impl ApplicationHandler<UserEvent> for App {
     // Cuando pasa el tiempo programado: hace parpadear el cursor de una caja de texto o, si nadie toca nada, devuelve la memoria.
     fn new_events(&mut self, event_loop: &ActiveEventLoop, cause: StartCause) {
+        // Mientras hay una animación, esos despertares son los cuadros: los atiende `run_frames`.
+        if self.frame.is_some() {
+            return;
+        }
         if let StartCause::ResumeTimeReached { .. } = cause {
             let mut blinking = false;
             for c in &mut self.children {
@@ -1823,6 +1919,7 @@ impl ApplicationHandler<UserEvent> for App {
         if self.close_requested {
             event_loop.exit();
         }
+        self.run_frames(event_loop);
     }
 
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
@@ -1867,12 +1964,12 @@ impl ApplicationHandler<UserEvent> for App {
         };
         // Para escribir con métodos de entrada (por ejemplo japonés o chino) y recibir el texto ya compuesto.
         window.set_ime_allowed(true);
-        let mut win = Win { window, surface, force_full: true, mouse: (0.0, 0.0), text_cursor: false };
+        let mut win = Win { window, surface, force_full: true, mouse: (0.0, 0.0), text_cursor: false, fade: None };
         {
             let App { screen, text, fonts, .. } = &mut *self;
             render(&mut win, None, |canvas, region| screen.draw(canvas, text, *fonts, region));
         }
-        reveal(&win.window);
+        appear(&mut win);
         win.window.request_redraw();
         self.main = Some(win);
         self.context = Some(context);

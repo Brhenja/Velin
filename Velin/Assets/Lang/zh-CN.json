@@ -465,5 +465,6 @@
   "help_files": "使用 Windows 资源管理器打开文件夹和文件。",
   "help_flags": "让游戏更流畅的 Java 参数。",
   "help_proxy": "仅在网络需要时填写。格式：服务器:端口",
-  "help_cache": "删除临时下载文件，不影响世界和实例。"
+  "help_cache": "删除临时下载文件，不影响世界和实例。",
+  "chk_animations": "动画效果"
 }

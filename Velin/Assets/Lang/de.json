@@ -465,5 +465,6 @@
   "help_files": "Öffnet Ordner und Dateien mit dem Windows-Explorer.",
   "help_flags": "Java-Optionen für flüssigeres Spielen.",
   "help_proxy": "Nur falls dein Netzwerk es braucht. Format: Server:Port.",
-  "help_cache": "Löscht temporäre Downloads; Welten und Instanzen bleiben."
+  "help_cache": "Löscht temporäre Downloads; Welten und Instanzen bleiben.",
+  "chk_animations": "Animationen"
 }

@@ -63,6 +63,8 @@ pub struct Form {
     pub theme: UiTheme,
     /// false = no pinta el fondo (para un formulario que va encima de otro, como el panel de una sección de Ajustes).
     pub background: bool,
+    /// true = los botones se iluminan de a poco. Quien lo activa tiene que llamar a `tick` mientras `animating`.
+    pub animate: bool,
     labels: Vec<Label>,
     controls: Vec<(String, Control)>,
     focus: Option<usize>,
@@ -77,7 +79,7 @@ const DOUBLE_CLICK_MS: u64 = 450;
 
 impl Form {
     pub fn new(theme: UiTheme) -> Form {
-        Form { theme, background: true, labels: Vec::new(), controls: Vec::new(), focus: None, pressed_button: None, dragging_text: None, caret_on: true, damage: None, last_click: None }
+        Form { theme, background: true, animate: false, labels: Vec::new(), controls: Vec::new(), focus: None, pressed_button: None, dragging_text: None, caret_on: true, damage: None, last_click: None }
     }
 
     // --- Armado ---
@@ -273,6 +275,29 @@ impl Form {
         self.controls.iter().position(|(_, c)| matches!(c, Control::Drop(d) if d.open))
     }
 
+    /// Hay algún botón a medio iluminar.
+    pub fn animating(&self) -> bool {
+        self.controls.iter().any(|(_, c)| matches!(c, Control::Button(b) if b.fade.is_some()))
+    }
+
+    /// Avanza las animaciones `dt` milisegundos y marca lo que cambió. true = todavía falta.
+    pub fn tick(&mut self, dt: f32) -> bool {
+        let mut changed = Vec::new();
+        for (i, (_, control)) in self.controls.iter_mut().enumerate() {
+            let Control::Button(b) = control else { continue };
+            let Some(now) = b.fade else { continue };
+            let target = b.glow_target();
+            let step = dt / crate::anim::HOVER_MS;
+            let next = if target > now { (now + step).min(target) } else { (now - step).max(target) };
+            b.fade = (next != target).then_some(next);
+            changed.push(i);
+        }
+        for i in changed {
+            self.mark_control(i);
+        }
+        self.animating()
+    }
+
     /// El mouse se movió. `ctx` se usa para extender la selección si se está arrastrando sobre una caja de texto.
     pub fn mouse_move(&mut self, ctx: &mut TextCtx, x: f32, y: f32) -> Vec<FormEvent> {
         if let Some(i) = self.dragging_text {
@@ -295,7 +320,11 @@ impl Form {
                 Control::Button(b) => {
                     let hovered = open.is_none() && b.enabled && b.rect.contains(x, y);
                     let c = b.hovered != hovered;
+                    let before = b.fade.unwrap_or_else(|| b.glow_target());
                     b.hovered = hovered;
+                    if c && self.animate && crate::anim::animations_enabled() {
+                        b.fade = Some(before);
+                    }
                     c
                 }
                 Control::Check(c) => {
@@ -599,6 +628,20 @@ mod tests {
         fn ctx(&mut self) -> TextCtx<'_> {
             TextCtx { text: &mut self.text, fonts: self.fonts, scale: 1.0, clipboard: &mut self.clip }
         }
+    }
+
+    #[test]
+    fn el_boton_se_ilumina_de_a_poco_y_termina_quieto() {
+        let mut f = Form::new(form().theme.clone());
+        let area = Rect::new(0.0, 0.0, 100.0, 30.0);
+        f.add("b", Control::Button(crate::widgets::Button::new(area, "b", ButtonStyle::Normal)));
+        if let Some(b) = f.button_mut("b") {
+            b.hovered = true;
+            b.fade = Some(0.0);
+        }
+        assert!(f.tick(40.0));
+        assert!(f.button_mut("b").and_then(|b| b.fade).map_or(false, |v| (v - 0.4).abs() < 0.001));
+        assert!(!f.tick(80.0) && !f.animating());
     }
 
     fn form() -> Form {

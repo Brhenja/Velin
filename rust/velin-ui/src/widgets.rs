@@ -83,11 +83,18 @@ pub struct Button {
     pub visible: bool,
     pub hovered: bool,
     pub pressed: bool,
+    /// Mientras se ilumina o se apaga: cuánto del resaltado se ve (0 a 1). `None` = quieto.
+    pub fade: Option<f32>,
 }
 
 impl Button {
     pub fn new(rect: Rect, label: &str, style: ButtonStyle) -> Button {
-        Button { rect, label: label.to_string(), icon: None, font_size: 14.0, style, enabled: true, visible: true, hovered: false, pressed: false }
+        Button { rect, label: label.to_string(), icon: None, font_size: 14.0, style, enabled: true, visible: true, hovered: false, pressed: false, fade: None }
+    }
+
+    /// El resaltado al que tiene que llegar.
+    pub fn glow_target(&self) -> f32 {
+        if self.enabled && (self.hovered || self.pressed) { 1.0 } else { 0.0 }
     }
 
     pub fn with_font_size(mut self, size: f32) -> Button {
@@ -110,9 +117,13 @@ impl Button {
         if !self.enabled {
             fg = theme.text.mix(bottom, 0.55);
             border = theme.accent.mix(bottom, 0.6);
-        } else if self.hovered || self.pressed {
-            top = if UiTheme::is_light(top) { shift(top, -14) } else { shift(top, 16) };
-            bottom = if UiTheme::is_light(bottom) { shift(bottom, -14) } else { shift(bottom, 16) };
+        } else {
+            let glow = self.fade.unwrap_or_else(|| self.glow_target());
+            if glow > 0.0 {
+                let lit = |c: Color| if UiTheme::is_light(c) { shift(c, -14) } else { shift(c, 16) };
+                top = top.mix(lit(top), glow);
+                bottom = bottom.mix(lit(bottom), glow);
+            }
         }
 
         canvas.fill_rounded_gradient(self.rect, 0.0, top, bottom);

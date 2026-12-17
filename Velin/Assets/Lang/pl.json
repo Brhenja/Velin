@@ -465,5 +465,6 @@
   "help_files": "Otwiera foldery i pliki w Eksploratorze Windows.",
   "help_flags": "Opcje Javy dla płynniejszej gry.",
   "help_proxy": "Tylko gdy wymaga tego sieć. Format: serwer:port.",
-  "help_cache": "Usuwa pliki tymczasowe; światy zostają."
+  "help_cache": "Usuwa pliki tymczasowe; światy zostają.",
+  "chk_animations": "Animacje"
 }
