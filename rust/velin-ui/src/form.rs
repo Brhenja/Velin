@@ -68,6 +68,8 @@ pub struct Form {
     labels: Vec<Label>,
     controls: Vec<(String, Control)>,
     focus: Option<usize>,
+    /// El recuadro del foco se ve solo si se está usando el teclado.
+    ring: bool,
     pressed_button: Option<usize>,
     dragging_text: Option<usize>,
     caret_on: bool,
@@ -79,7 +81,7 @@ const DOUBLE_CLICK_MS: u64 = 450;
 
 impl Form {
     pub fn new(theme: UiTheme) -> Form {
-        Form { theme, background: true, animate: false, labels: Vec::new(), controls: Vec::new(), focus: None, pressed_button: None, dragging_text: None, caret_on: true, damage: None, last_click: None }
+        Form { theme, background: true, animate: false, labels: Vec::new(), controls: Vec::new(), focus: None, ring: false, pressed_button: None, dragging_text: None, caret_on: true, damage: None, last_click: None }
     }
 
     // --- Armado ---
@@ -89,6 +91,11 @@ impl Form {
     }
 
     /// Un texto con todas sus opciones: tamaño, "negrita" (título) y ajuste de línea.
+    /// Saca todos los textos (para cambiar un aviso).
+    pub fn labels_clear(&mut self) {
+        self.labels.clear();
+    }
+
     pub fn add_text(&mut self, rect: Rect, text: &str, size: f32, muted: bool, bold: bool, wrap: bool) {
         self.labels.push(Label { rect, text: text.to_string(), muted, size, bold, wrap });
     }
@@ -239,6 +246,10 @@ impl Form {
     }
 
     fn move_focus(&mut self, backwards: bool) {
+        self.ring = true;
+        if let Some(i) = self.focus {
+            self.mark_control(i);
+        }
         let count = self.controls.len();
         if count == 0 {
             return;
@@ -277,12 +288,28 @@ impl Form {
 
     /// Hay algún botón a medio iluminar.
     pub fn animating(&self) -> bool {
-        self.controls.iter().any(|(_, c)| matches!(c, Control::Button(b) if b.fade.is_some()))
+        self.controls.iter().any(|(_, c)| match c {
+            Control::Button(b) => b.fade.is_some(),
+            Control::Drop(d) => d.open && d.shown < 1.0,
+            _ => false,
+        })
     }
 
     /// Avanza las animaciones `dt` milisegundos y marca lo que cambió. true = todavía falta.
     pub fn tick(&mut self, dt: f32) -> bool {
         let mut changed = Vec::new();
+        let mut popups = Vec::new();
+        for (_, control) in self.controls.iter_mut() {
+            if let Control::Drop(d) = control {
+                if d.open && d.shown < 1.0 {
+                    d.shown = (d.shown + dt / 160.0).min(1.0);
+                    popups.push(d.popup_rect().inset(-3.0));
+                }
+            }
+        }
+        for zone in popups {
+            self.mark(zone);
+        }
         for (i, (_, control)) in self.controls.iter_mut().enumerate() {
             let Control::Button(b) = control else { continue };
             let Some(now) = b.fade else { continue };
@@ -348,6 +375,12 @@ impl Form {
 
     /// Botón izquierdo apretado. `now_ms` = el reloj en milisegundos (para detectar el doble clic).
     pub fn mouse_down(&mut self, ctx: &mut TextCtx, x: f32, y: f32, mods: Modifiers, now_ms: u64) -> Vec<FormEvent> {
+        if self.ring {
+            self.ring = false;
+            if let Some(i) = self.focus {
+                self.mark_control(i);
+            }
+        }
         let mut events = Vec::new();
 
         // Con una lista abierta, todos los clics son de ella.
@@ -558,15 +591,17 @@ impl Form {
 
         for (i, (_, control)) in self.controls.iter().enumerate() {
             let focused = self.focus == Some(i);
+            // Las cajas de texto muestran el foco siempre; el resto, solo con el teclado.
+            let ringed = focused && self.ring;
             match control {
                 Control::Text(t) => t.draw(canvas, text, fonts, &self.theme, focused, self.caret_on),
-                Control::Check(c) => c.draw(canvas, text, fonts, &self.theme, focused),
-                Control::Drop(d) => d.draw(canvas, text, fonts, &self.theme, focused),
+                Control::Check(c) => c.draw(canvas, text, fonts, &self.theme, ringed),
+                Control::Drop(d) => d.draw(canvas, text, fonts, &self.theme, ringed),
                 Control::Button(b) if !b.visible => {}
                 Control::Button(b) => {
                     b.draw(canvas, text, fonts, &self.theme, b.font_size);
-                    if focused {
-                        canvas.stroke_rounded_rect(b.rect.inset(-2.0), 0.0, 1.0, self.theme.text.mix(self.theme.bg, 0.2));
+                    if ringed {
+                        canvas.stroke_rounded_rect(b.rect.inset(-2.0), self.theme.corner(0.0), 1.0, self.theme.text.mix(self.theme.bg, 0.2));
                     }
                 }
             }

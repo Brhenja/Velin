@@ -180,6 +180,8 @@ pub fn prepare_click(custom_path: &str, volume_percent: i32) -> Vec<u8> {
 #[derive(Default)]
 pub struct ClickPlayer {
     current: Mutex<Option<Arc<Vec<u8>>>>,
+    /// Qué se preparó la última vez (ruta y volumen).
+    chosen: Mutex<Option<(String, i32)>>,
     retired: Mutex<Vec<Arc<Vec<u8>>>>,
     #[cfg(windows)]
     voices: Mutex<voices::Voices>,
@@ -192,6 +194,15 @@ impl ClickPlayer {
 
     /// Arma el sonido con el archivo y el volumen de los ajustes (se llama al arrancar y cuando cambian).
     pub fn set(&self, custom_path: &str, volume_percent: i32) {
+        // Volver a prepararlo cortaría el clic que está sonando: solo si cambió algo.
+        {
+            let mut chosen = self.chosen.lock().unwrap_or_else(|e| e.into_inner());
+            let wanted = Some((custom_path.to_string(), volume_percent));
+            if *chosen == wanted {
+                return;
+            }
+            *chosen = wanted;
+        }
         let new = Arc::new(prepare_click(custom_path, volume_percent));
         // Las voces abiertas apuntan al sonido anterior: se cierran y se vuelven a abrir al tocar.
         #[cfg(windows)]

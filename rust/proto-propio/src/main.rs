@@ -9,6 +9,8 @@ use std::time::{Duration, Instant};
 
 use proto_propio::screen::{Action, MainEvent, MainScreen, MenuAction, Texts, MENU, WINDOW_HEIGHT, WINDOW_WIDTH};
 use proto_propio::accounts_screen::{AccountsEvent, AccountsScreen, ACCOUNTS_SIZE};
+use proto_propio::mods_screen::{ModsEvent, ModsScreen, MODS_SIZE};
+use velin_core::services::mods;
 use proto_propio::dialogs::{DialogEvent, DialogScreen};
 use proto_propio::settings_screen::{SettingsEvent, SettingsScreen, SETTINGS_HEIGHT};
 use velin_core::services::sound::{self, ClickPlayer};
@@ -181,6 +183,8 @@ enum UserEvent {
     Duplicated(Result<String, String>),
     /// Se cerró el diálogo de elegir sonido (`None` = se canceló).
     SoundChosen(Option<String>),
+    /// Se cerró el diálogo de agregar un mod.
+    ModChosen(Option<String>),
 }
 
 /// El idioma del sistema (por ejemplo "es-AR"), para elegir uno cuando el de `settings.json` no se puede usar.
@@ -243,7 +247,7 @@ fn window_handle(window: &Window) -> isize {
 
 /// El diálogo "Abrir" de Windows, solo para WAV. `None` si se canceló.
 #[cfg(windows)]
-fn pick_wav(owner: isize) -> Option<String> {
+fn pick_file(owner: isize, filter: &str) -> Option<String> {
     /// `OPENFILENAMEW` de comdlg32.
     #[repr(C)]
     struct OpenFileName {
@@ -278,7 +282,7 @@ fn pick_wav(owner: isize) -> Option<String> {
     const OFN_NOCHANGEDIR: u32 = 0x8;
     const OFN_PATHMUSTEXIST: u32 = 0x800;
     const OFN_FILEMUSTEXIST: u32 = 0x1000;
-    let filter: Vec<u16> = "WAV (*.wav)\0*.wav\0\0".encode_utf16().collect();
+    let filter: Vec<u16> = filter.encode_utf16().collect();
     let mut file = vec![0u16; 1024];
     // SAFETY: todo en cero es válido para esta estructura; los punteros apuntan a búferes que viven durante la llamada.
     let chosen = unsafe {
@@ -296,7 +300,7 @@ fn pick_wav(owner: isize) -> Option<String> {
 }
 
 #[cfg(not(windows))]
-fn pick_wav(_owner: isize) -> Option<String> {
+fn pick_file(_owner: isize, _filter: &str) -> Option<String> {
     None
 }
 
@@ -403,6 +407,7 @@ struct Win {
 enum ChildKind {
     Settings(SettingsScreen),
     Accounts(AccountsScreen),
+    Mods(ModsScreen),
     Dialog(DialogScreen),
 }
 
@@ -411,6 +416,7 @@ impl ChildKind {
         match self {
             ChildKind::Settings(s) => s.animating(),
             ChildKind::Accounts(a) => a.animating(),
+            ChildKind::Mods(a) => a.animating(),
             ChildKind::Dialog(d) => d.animating(),
         }
     }
@@ -423,6 +429,9 @@ impl ChildKind {
             ChildKind::Accounts(a) => {
                 a.tick(dt);
             }
+            ChildKind::Mods(a) => {
+                a.tick(dt);
+            }
             ChildKind::Dialog(d) => {
                 d.tick(dt);
             }
@@ -433,6 +442,7 @@ impl ChildKind {
 enum ChildEvent {
     Settings(SettingsEvent),
     Accounts(AccountsEvent),
+    Mods(ModsEvent),
     Dialog(DialogEvent),
 }
 
@@ -446,6 +456,7 @@ struct Child {
 enum Pending {
     Settings,
     Accounts,
+    Mods,
     Dialog(DialogScreen),
 }
 
@@ -462,6 +473,7 @@ impl ChildKind {
         match self {
             ChildKind::Settings(s) => s.has_damage(),
             ChildKind::Accounts(a) => a.has_damage(),
+            ChildKind::Mods(a) => a.has_damage(),
             ChildKind::Dialog(d) => d.has_damage(),
         }
     }
@@ -470,6 +482,7 @@ impl ChildKind {
         match self {
             ChildKind::Settings(s) => s.take_damage(),
             ChildKind::Accounts(a) => a.take_damage(),
+            ChildKind::Mods(a) => a.take_damage(),
             ChildKind::Dialog(d) => d.take_damage(),
         }
     }
@@ -478,6 +491,7 @@ impl ChildKind {
         match self {
             ChildKind::Settings(s) => s.draw(canvas, text, fonts, region),
             ChildKind::Accounts(a) => a.draw(canvas, text, fonts, region),
+            ChildKind::Mods(a) => a.draw(canvas, text, fonts, region),
             ChildKind::Dialog(d) => d.draw(canvas, text, fonts, region),
         }
     }
@@ -486,6 +500,7 @@ impl ChildKind {
         match self {
             ChildKind::Settings(s) => s.mouse_move(ctx, x, y),
             ChildKind::Accounts(a) => a.mouse_move(ctx, x, y),
+            ChildKind::Mods(a) => a.mouse_move(ctx, x, y),
             ChildKind::Dialog(d) => d.mouse_move(ctx, x, y),
         }
     }
@@ -494,6 +509,7 @@ impl ChildKind {
         match self {
             ChildKind::Settings(s) => s.mouse_leave(ctx),
             ChildKind::Accounts(a) => a.mouse_leave(ctx),
+            ChildKind::Mods(a) => a.mouse_leave(ctx),
             ChildKind::Dialog(d) => d.mouse_leave(ctx),
         }
     }
@@ -502,6 +518,7 @@ impl ChildKind {
         match self {
             ChildKind::Settings(s) => s.mouse_down(ctx, x, y, mods, now).into_iter().map(ChildEvent::Settings).collect(),
             ChildKind::Accounts(a) => a.mouse_down(ctx, x, y, mods, now).into_iter().map(ChildEvent::Accounts).collect(),
+            ChildKind::Mods(a) => a.mouse_down(ctx, x, y, mods, now).into_iter().map(ChildEvent::Mods).collect(),
             ChildKind::Dialog(d) => d.mouse_down(ctx, x, y, mods, now).into_iter().map(ChildEvent::Dialog).collect(),
         }
     }
@@ -510,6 +527,7 @@ impl ChildKind {
         match self {
             ChildKind::Settings(s) => s.mouse_up(x, y).into_iter().map(ChildEvent::Settings).collect(),
             ChildKind::Accounts(a) => a.mouse_up(x, y).into_iter().map(ChildEvent::Accounts).collect(),
+            ChildKind::Mods(a) => a.mouse_up(x, y).into_iter().map(ChildEvent::Mods).collect(),
             ChildKind::Dialog(d) => d.mouse_up(x, y).into_iter().map(ChildEvent::Dialog).collect(),
         }
     }
@@ -518,6 +536,7 @@ impl ChildKind {
         match self {
             ChildKind::Settings(s) => s.wheel(x, y, lines),
             ChildKind::Accounts(a) => a.wheel(x, y, lines),
+            ChildKind::Mods(a) => a.wheel(x, y, lines),
             ChildKind::Dialog(d) => d.wheel(x, y, lines),
         }
     }
@@ -526,6 +545,7 @@ impl ChildKind {
         match self {
             ChildKind::Settings(s) => s.key(ctx, key, mods).into_iter().map(ChildEvent::Settings).collect(),
             ChildKind::Accounts(a) => a.key(ctx, key, mods).into_iter().map(ChildEvent::Accounts).collect(),
+            ChildKind::Mods(a) => a.key(ctx, key, mods).into_iter().map(ChildEvent::Mods).collect(),
             ChildKind::Dialog(d) => d.key(ctx, key, mods).into_iter().map(ChildEvent::Dialog).collect(),
         }
     }
@@ -534,6 +554,7 @@ impl ChildKind {
         match self {
             ChildKind::Settings(s) => s.tick_caret(),
             ChildKind::Accounts(a) => a.tick_caret(),
+            ChildKind::Mods(a) => { let _ = a; false },
             ChildKind::Dialog(d) => d.tick_caret(),
         }
     }
@@ -542,6 +563,7 @@ impl ChildKind {
         match self {
             ChildKind::Settings(s) => s.wants_blink(),
             ChildKind::Accounts(a) => a.wants_blink(),
+            ChildKind::Mods(a) => { let _ = a; false },
             ChildKind::Dialog(d) => d.wants_blink(),
         }
     }
@@ -550,6 +572,7 @@ impl ChildKind {
         match self {
             ChildKind::Settings(s) => s.wants_text_cursor(x, y),
             ChildKind::Accounts(a) => a.wants_text_cursor(x, y),
+            ChildKind::Mods(a) => { let _ = (a, x, y); false },
             ChildKind::Dialog(d) => d.wants_text_cursor(x, y),
         }
     }
@@ -879,6 +902,20 @@ impl App {
                     }
                 }
             }
+            UserEvent::ModChosen(path) => {
+                self.choosing_sound = false;
+                if let Some(path) = path {
+                    if let Some((dir, s)) = self.mods_window() {
+                        match mods::add(&dir, std::path::Path::new(&path)) {
+                            Ok(name) => {
+                                s.set_mods(mods::list(&dir), Some(&name));
+                                s.set_message("");
+                            }
+                            Err(e) => s.set_message(&e),
+                        }
+                    }
+                }
+            }
             UserEvent::Duplicated(result) => {
                 self.copying = false;
                 match result {
@@ -1024,6 +1061,11 @@ impl App {
                 MainEvent::Menu(action) => self.on_menu(action),
                 MainEvent::Action(Action::Settings) => self.open_settings(),
                 MainEvent::Action(Action::Accounts) => self.open_accounts(),
+                MainEvent::Action(Action::Mods) => {
+                    if !self.pending.iter().any(|p| matches!(p, Pending::Mods)) {
+                        self.pending.push(Pending::Mods);
+                    }
+                }
                 MainEvent::Action(Action::Add) => self.open_new_instance(),
                 MainEvent::Action(Action::Remove) => self.ask_delete_instance(),
                 MainEvent::Action(Action::Cancel) => {
@@ -1286,6 +1328,12 @@ impl App {
                     let (accounts, default_id) = self.accounts_data();
                     (ChildKind::Accounts(AccountsScreen::new(self.ui_theme.clone(), &self.loc, accounts, &default_id)), self.loc.t("acc_title"))
                 }
+                Pending::Mods => {
+                    let Some(instance) = self.selected_instance() else { continue };
+                    let title = format!("Mods · {}", instance.name);
+                    let list = mods::list(&instance.mods_dir(&self.paths));
+                    (ChildKind::Mods(ModsScreen::new(self.ui_theme.clone(), &self.loc, &instance.name, list)), title)
+                }
                 Pending::Dialog(d) => (ChildKind::Dialog(d), "Velin".to_string()),
             };
             self.open_child(event_loop, kind, &title);
@@ -1398,7 +1446,7 @@ impl App {
                         let proxy = Mutex::new(self.proxy.clone());
                         // En otro hilo: el diálogo de Windows frena todo hasta que se cierra.
                         std::thread::spawn(move || {
-                            let path = pick_wav(owner);
+                            let path = pick_file(owner, "WAV (*.wav)\0*.wav\0\0");
                             if let Ok(p) = proxy.lock() {
                                 let _ = p.send_event(UserEvent::SoundChosen(path));
                             }
@@ -1628,6 +1676,65 @@ impl App {
         });
     }
 
+    // ───────── Mods ─────────
+
+    /// La ventana de Mods abierta y la carpeta de mods que muestra.
+    fn mods_window(&mut self) -> Option<(std::path::PathBuf, &mut ModsScreen)> {
+        let screen = self.children.iter_mut().find_map(|c| if let ChildKind::Mods(s) = &mut c.kind { Some(s) } else { None })?;
+        let dir = self.all_instances.iter().find(|i| i.name == screen.instance)?.mods_dir(&self.paths);
+        Some((dir, screen))
+    }
+
+    fn handle_mods_event(&mut self, id: WindowId, event: ModsEvent) {
+        match event {
+            ModsEvent::DragWindow => self.drag_child(id),
+            ModsEvent::Minimize => self.minimize_all(),
+            ModsEvent::Close => self.close_child(id),
+            ModsEvent::Toggle(file) => {
+                let busy = self.playing;
+                if let Some((dir, s)) = self.mods_window() {
+                    match mods::toggle(&dir, &file) {
+                        Ok(new_name) => {
+                            s.set_mods(mods::list(&dir), Some(&new_name));
+                            s.set_message(if busy { "El cambio se nota la próxima vez que abras el juego." } else { "" });
+                        }
+                        Err(e) => s.set_message(&e),
+                    }
+                }
+            }
+            ModsEvent::Delete(file) => {
+                if let Some((dir, s)) = self.mods_window() {
+                    match mods::remove(&dir, &file) {
+                        Ok(()) => {
+                            s.set_mods(mods::list(&dir), None);
+                            s.set_message("");
+                        }
+                        Err(e) => s.set_message(&e),
+                    }
+                }
+            }
+            ModsEvent::OpenFolder => {
+                if let Some((dir, _)) = self.mods_window() {
+                    let _ = std::fs::create_dir_all(&dir);
+                    open_folder(&dir);
+                }
+            }
+            ModsEvent::Add => {
+                if !self.choosing_sound {
+                    self.choosing_sound = true;
+                    let owner = self.children.iter().find(|c| c.win.window.id() == id).map_or(0, |c| window_handle(&c.win.window));
+                    let proxy = Mutex::new(self.proxy.clone());
+                    std::thread::spawn(move || {
+                        let path = pick_file(owner, "Mods (*.jar)\0*.jar\0\0");
+                        if let Ok(p) = proxy.lock() {
+                            let _ = p.send_event(UserEvent::ModChosen(path));
+                        }
+                    });
+                }
+            }
+        }
+    }
+
     // ───────── Ventanitas (Nueva instancia, confirmaciones, pedidos de texto) ─────────
 
     fn open_dialog(&mut self, dialog: DialogScreen) {
@@ -1681,6 +1788,7 @@ impl App {
             match event {
                 ChildEvent::Settings(e) => self.handle_settings_events(id, vec![e]),
                 ChildEvent::Accounts(e) => self.handle_accounts_events(id, vec![e]),
+                ChildEvent::Mods(e) => self.handle_mods_event(id, e),
                 ChildEvent::Dialog(e) => self.handle_dialog_events(id, vec![e]),
             }
         }
@@ -1871,6 +1979,9 @@ impl App {
         let Some((enabled, path, volume)) = self.settings_mut().map(|s| s.sound_choice()) else {
             return;
         };
+        let changed = path != self.app_settings.click_sound_path || volume != self.app_settings.click_volume;
+        // Si solo se tocó la casilla, el clic ya sonó al apretar.
+        let audible = changed || (enabled && !self.app_settings.click_sound_enabled);
         self.app_settings.click_sound_enabled = enabled;
         self.app_settings.click_sound_path = path;
         self.app_settings.click_volume = volume;
@@ -1880,7 +1991,9 @@ impl App {
             }
         }
         self.click.set(&self.app_settings.click_sound_path, volume);
-        self.play_click();
+        if audible {
+            self.play_click();
+        }
     }
 
     fn play_click(&self) {

@@ -75,6 +75,8 @@ pub struct Dropdown {
     pub items: Vec<String>,
     pub selected: usize,
     pub open: bool,
+    /// Cuánto apareció la lista abierta (0 a 1).
+    pub shown: f32,
     pub enabled: bool,
     pub hovered: bool,
     list: ListView,
@@ -83,7 +85,7 @@ pub struct Dropdown {
 impl Dropdown {
     pub fn new(rect: Rect, items: Vec<String>, selected: usize) -> Dropdown {
         let selected = if items.is_empty() { 0 } else { selected.min(items.len() - 1) };
-        let mut dropdown = Dropdown { rect, items, selected, open: false, enabled: true, hovered: false, list: ListView::new(Rect::new(0.0, 0.0, 1.0, 1.0), Vec::new()) };
+        let mut dropdown = Dropdown { rect, items, selected, open: false, shown: 1.0, enabled: true, hovered: false, list: ListView::new(Rect::new(0.0, 0.0, 1.0, 1.0), Vec::new()) };
         dropdown.rebuild_list();
         dropdown
     }
@@ -120,6 +122,7 @@ impl Dropdown {
         if self.enabled && !self.items.is_empty() {
             self.rebuild_list();
             self.open = true;
+            self.shown = if crate::anim::animations_enabled() { 0.0 } else { 1.0 };
         }
     }
 
@@ -245,6 +248,10 @@ impl Dropdown {
         canvas.fill_rounded_rect(Rect::new(frame.x + 1.0, frame.y + 2.0, frame.w, frame.h), 5.0, crate::Color::rgba(0, 0, 0, 60));
         canvas.fill_rounded_rect(frame, theme.corner(5.0), theme.accent);
         self.list.draw(canvas, text, fonts, theme);
+        if self.shown < 1.0 {
+            let hidden = (1.0 - self.shown) * (1.0 - self.shown);
+            canvas.fill_rect(popup, theme.input_bg.with_alpha((hidden * 255.0) as u8));
+        }
     }
 }
 
