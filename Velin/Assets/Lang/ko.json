@@ -452,6 +452,7 @@
  "lang.name": "한국어",
   "snd_click1": "클릭 1",
   "snd_click2": "클릭 2",
+  "snd_click3": "클릭 3",
   "snd_saved": "저장한 소리",
   "snd_reset": "초기화",
   "snd_volume": "음량: {0}%",

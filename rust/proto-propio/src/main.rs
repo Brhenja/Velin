@@ -1354,7 +1354,10 @@ impl App {
                 SettingsEvent::DragWindow => self.drag_child(id),
                 SettingsEvent::Minimize => self.minimize_all(),
                 SettingsEvent::Close => {
-                    self.close_child(id);
+                    // Lo último que se escribió se guarda al cerrar.
+                    if self.autosave(true) {
+                        self.close_child(id);
+                    }
                     return;
                 }
                 SettingsEvent::OpenUrl(url) => open_target(&url),
@@ -1390,50 +1393,43 @@ impl App {
                         child.win.force_full = true;
                     }
                 }
-                SettingsEvent::Save => {
-                    self.save_settings(id);
-                    return;
-                }
             }
         }
     }
 
     /// Guarda los ajustes y los aplica en el acto: idioma, tema y estilo de la ventana (nueva o legacy), sin reiniciar.
-    fn save_settings(&mut self, id: WindowId) {
+    /// Aplica y guarda lo que se cambió en Ajustes. Si algo está mal escrito (el proxy) no guarda nada: con `report`, además
+    /// lleva a esa sección y lo dice. Devuelve false en ese caso.
+    fn autosave(&mut self, report: bool) -> bool {
         let base = self.app_settings.clone();
-        let collected = match self.settings_mut() {
-            Some(s) => s.collect(&base),
-            None => return,
-        };
+        let Some(s) = self.settings_mut() else { return true };
+        let collected = if report { s.collect(&base) } else { s.try_collect(&base) };
         let new_settings = match collected {
-            Ok(s) => s,
+            Ok(new_settings) => new_settings,
             Err(message) => {
-                // Algo está mal escrito (por ejemplo el proxy): se queda en Ajustes y lo dice.
-                if let Some(s) = self.settings_mut() {
+                if report {
                     s.set_message(&message);
                 }
-                return;
+                return false;
             }
         };
-        match settings::save(&self.paths, &new_settings) {
-            Ok(()) => {
-                self.app_settings = new_settings;
-                self.click.set(&self.app_settings.click_sound_path, self.app_settings.click_volume);
-                let code = language::effective_code(&self.app_settings.language, &self.languages, system_culture().as_deref());
-                self.loc = Localization::load(Some(&code), &self.paths.built_in_lang_dir(), &self.paths.user_lang_dir());
-                self.ui_theme = self.theme_named(&self.app_settings.theme_name.clone());
-                self.close_child(id);
-                self.rebuild_screen();
-                let message = self.loc.t("settings_saved");
-                self.screen.set_status(message);
-                self.redraw_if_damaged();
-            }
-            Err(e) => {
-                if let Some(s) = self.settings_mut() {
-                    s.set_message(&format!("No se pudo guardar: {e}"));
-                }
-            }
+        if new_settings == base {
+            return true;
         }
+        if let Err(e) = settings::save(&self.paths, &new_settings) {
+            if let Some(s) = self.settings_mut() {
+                s.set_message(&format!("No se pudo guardar: {e}"));
+            }
+            return false;
+        }
+        self.app_settings = new_settings;
+        self.click.set(&self.app_settings.click_sound_path, self.app_settings.click_volume);
+        let code = language::effective_code(&self.app_settings.language, &self.languages, system_culture().as_deref());
+        self.loc = Localization::load(Some(&code), &self.paths.built_in_lang_dir(), &self.paths.user_lang_dir());
+        self.ui_theme = self.theme_named(&self.app_settings.theme_name.clone());
+        self.rebuild_screen();
+        self.redraw_if_damaged();
+        true
     }
 
     // ───────── Cuentas ─────────
@@ -1646,6 +1642,10 @@ impl App {
                 self.children[i].kind.key(&mut ctx, &key, mods)
             };
             self.handle_child_events(id, events);
+            // Mientras se escribe no se guarda letra por letra: con Enter, con un clic o al cerrar.
+            if key == Key::Enter {
+                self.autosave(false);
+            }
         } else {
             let scale = self.main.as_ref().map(|m| m.window.scale_factor() as f32).unwrap_or(1.0);
             let events = {
@@ -1736,6 +1736,9 @@ impl App {
                 ElementState::Released => self.children[i].kind.mouse_up(x, y),
             };
             self.handle_child_events(id, events);
+            if state == ElementState::Released {
+                self.autosave(false);
+            }
         } else if self.main.as_ref().map_or(false, |m| m.window.id() == id) {
             let scale = self.main.as_ref().map(|m| m.window.scale_factor() as f32).unwrap_or(1.0);
             let (x, y) = self.main.as_ref().map(|m| m.mouse).unwrap_or((0.0, 0.0));
@@ -1882,6 +1885,7 @@ impl ApplicationHandler<UserEvent> for App {
                 if is_main {
                     event_loop.exit();
                 } else {
+                    self.autosave(false);
                     self.close_child(id);
                 }
             }

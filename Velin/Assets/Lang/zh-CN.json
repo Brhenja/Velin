@@ -452,6 +452,7 @@
  "lang.name": "简体中文",
   "snd_click1": "点击音 1",
   "snd_click2": "点击音 2",
+  "snd_click3": "点击音 3",
   "snd_saved": "你的声音",
   "snd_reset": "恢复默认",
   "snd_volume": "音量：{0}%",

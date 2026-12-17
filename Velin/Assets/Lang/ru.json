@@ -452,6 +452,7 @@
  "lang.name": "Русский",
   "snd_click1": "Щелчок 1",
   "snd_click2": "Щелчок 2",
+  "snd_click3": "Щелчок 3",
   "snd_saved": "Ваши звуки",
   "snd_reset": "Сбросить",
   "snd_volume": "Громкость: {0} %",

@@ -13,6 +13,8 @@ pub const BUILT_IN_CLICK: &[u8] = include_bytes!("../../../../Velin/Assets/click
 /// El segundo sonido que trae Velin, y el valor de `ClickSoundPath` que lo elige ("" es el primero).
 pub const BUILT_IN_CLICK_2: &[u8] = include_bytes!("../../../../Velin/Assets/click2.wav");
 pub const SECOND_CLICK: &str = "builtin:2";
+pub const BUILT_IN_CLICK_3: &[u8] = include_bytes!("../../../../Velin/Assets/click3.wav");
+pub const THIRD_CLICK: &str = "builtin:3";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WavInfo {
@@ -164,6 +166,8 @@ pub fn prepare_click(custom_path: &str, volume_percent: i32) -> Vec<u8> {
     let path = custom_path.trim();
     let bytes = if path == SECOND_CLICK {
         Some(BUILT_IN_CLICK_2.to_vec())
+    } else if path == THIRD_CLICK {
+        Some(BUILT_IN_CLICK_3.to_vec())
     } else if path.is_empty() {
         None
     } else {
@@ -427,6 +431,8 @@ mod tests {
         let info = parse_wav(BUILT_IN_CLICK).expect("click.wav tiene que ser un WAV");
         assert!(info.data_len > 0 && info.channels >= 1);
         assert!(parse_wav(BUILT_IN_CLICK_2).is_some());
+        assert!(parse_wav(BUILT_IN_CLICK_3).is_some());
+        assert_eq!(prepare_click(THIRD_CLICK, 100), trim_silence(BUILT_IN_CLICK_3));
         assert_eq!(prepare_click(SECOND_CLICK, 100), trim_silence(BUILT_IN_CLICK_2));
     }
 

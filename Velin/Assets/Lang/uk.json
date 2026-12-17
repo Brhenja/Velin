@@ -452,6 +452,7 @@
  "lang.name": "Українська",
   "snd_click1": "Клац 1",
   "snd_click2": "Клац 2",
+  "snd_click3": "Клац 3",
   "snd_saved": "Ваші звуки",
   "snd_reset": "Скинути",
   "snd_volume": "Гучність: {0} %",

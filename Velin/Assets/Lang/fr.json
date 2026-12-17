@@ -452,6 +452,7 @@
  "lang.name": "Français",
   "snd_click1": "Clic 1",
   "snd_click2": "Clic 2",
+  "snd_click3": "Clic 3",
   "snd_saved": "Vos sons",
   "snd_reset": "Réinitialiser",
   "snd_volume": "Volume : {0} %",

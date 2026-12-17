@@ -452,6 +452,7 @@
  "lang.name": "English",
   "snd_click1": "Click 1",
   "snd_click2": "Click 2",
+  "snd_click3": "Click 3",
   "snd_saved": "Your sounds",
   "snd_reset": "Reset",
   "snd_volume": "Volume: {0}%",

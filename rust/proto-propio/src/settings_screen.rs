@@ -7,7 +7,7 @@ use velin_core::models::{AppSettings, ThemeDefinition};
 use velin_core::services::font_choices::{self, normalize_ui_style, UI_STYLE_LEGACY, UI_STYLE_NEW};
 use velin_core::services::language::{self, LanguageInfo, Localization};
 use velin_core::services::paths::Paths;
-use velin_core::services::sound::{saved_sounds, SECOND_CLICK};
+use velin_core::services::sound::{saved_sounds, SECOND_CLICK, THIRD_CLICK};
 use velin_core::services::{app_info, cache};
 use velin_ui::{
     Button, ButtonStyle, Canvas, Checkbox, Control, Dropdown, Form, FormEvent, InputFilter, Key, ListView, Modifiers, Rect, RgbaImage, TextBox, TextCtx, TextEngine,
@@ -38,6 +38,7 @@ pub const ID_WIN_FILES: &str = "win_files";
 pub const ID_CLICK: &str = "click";
 pub const ID_SOUND_1: &str = "sound_1";
 pub const ID_SOUND_2: &str = "sound_2";
+pub const ID_SOUND_3: &str = "sound_3";
 pub const ID_SOUND_FILE: &str = "sound_file";
 pub const ID_SOUND_RESET: &str = "sound_reset";
 
@@ -49,7 +50,6 @@ pub const ID_PROXY: &str = "proxy";
 pub const ID_OPEN_DATA: &str = "open_data";
 pub const ID_CLEAR_CACHE: &str = "clear_cache";
 pub const ID_UPDATE_BTN: &str = "update_btn";
-pub const ID_SAVE: &str = "save";
 pub const ID_CANCEL: &str = "cancel";
 
 pub const MIN_RAM_MB: i32 = 512;
@@ -105,7 +105,6 @@ const SEMERU_MAJORS: [i32; 3] = [8, 17, 21];
 /// Lo que pasa en la pantalla de Ajustes y tiene que atender quien la maneja.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SettingsEvent {
-    Save,
     /// Cerrar sin guardar.
     Close,
     DragWindow,
@@ -154,7 +153,7 @@ pub struct SettingsScreen {
     volume: i32,
     dragging_volume: bool,
     /// Nombres de los dos sonidos de Velin y el texto "Volumen: {0} %".
-    sound_names: [String; 2],
+    sound_names: [String; 3],
     volume_template: String,
     saved_label: String,
     saved_paths: Vec<String>,
@@ -307,9 +306,10 @@ impl SettingsScreen {
         let mut sound = new_panel();
         sound.add(ID_CLICK, check(px(0.0, 0.0, 460.0, 24.0), &loc.t("chk_click"), settings.click_sound_enabled));
         let small = |x: f32, y: f32, w: f32, label: &str| Control::Button(Button::new(px(x, y, w, 30.0), label, ButtonStyle::Normal).with_font_size(13.0));
-        sound.add(ID_SOUND_1, small(0.0, 58.0, 110.0, &loc.t("snd_click1")));
-        sound.add(ID_SOUND_2, small(118.0, 58.0, 110.0, &loc.t("snd_click2")));
-        sound.add(ID_SOUND_FILE, small(236.0, 58.0, 160.0, &loc.t("btn_browse")));
+        sound.add(ID_SOUND_1, small(0.0, 58.0, 90.0, &loc.t("snd_click1")));
+        sound.add(ID_SOUND_2, small(98.0, 58.0, 90.0, &loc.t("snd_click2")));
+        sound.add(ID_SOUND_3, small(196.0, 58.0, 90.0, &loc.t("snd_click3")));
+        sound.add(ID_SOUND_FILE, small(294.0, 58.0, 150.0, &loc.t("btn_browse")));
         sound.add(ID_SOUND_RESET, small(0.0, 96.0, 110.0, &loc.t("snd_reset")));
 
         sound.add(ID_SOUND_DELETE, small(118.0, 96.0, 110.0, &loc.t("ctx_delete")));
@@ -332,7 +332,6 @@ impl SettingsScreen {
 
         // ───── Lo de siempre: la lista de secciones y los botones de abajo ─────
         let mut base = Form::new(ui_theme);
-        base.add(ID_SAVE, Control::Button(Button::new(Rect::new(442.0, 492.0 + TOP, 100.0, 32.0), &loc.t("btn_save"), ButtonStyle::Normal).with_font_size(13.0)));
         base.add(ID_CANCEL, Control::Button(Button::new(Rect::new(548.0, 492.0 + TOP, 100.0, 32.0), &loc.t("btn_close"), ButtonStyle::Normal).with_font_size(13.0)));
 
         let names = NAV.iter().map(|row| row.map_or_else(|| loc.t("nav_advanced"), |i| loc.t(SECTION_KEYS[i]))).collect();
@@ -366,7 +365,7 @@ impl SettingsScreen {
             sound_path: settings.click_sound_path.clone(),
             volume: settings.click_volume.clamp(0, 100),
             dragging_volume: false,
-            sound_names: [loc.t("snd_click1"), loc.t("snd_click2")],
+            sound_names: [loc.t("snd_click1"), loc.t("snd_click2"), loc.t("snd_click3")],
             volume_template: loc.t("snd_volume"),
             saved_label: loc.t("snd_saved"),
             search,
@@ -505,7 +504,7 @@ impl SettingsScreen {
     pub fn refresh_saved(&mut self) {
         let mut paths: Vec<String> = saved_sounds(&self.paths.data_dir().join("sounds")).iter().map(|p| p.to_string_lossy().to_string()).collect();
         let current = self.sound_path.clone();
-        if !current.is_empty() && current != SECOND_CLICK && !paths.contains(&current) && std::path::Path::new(&current).is_file() {
+        if !current.is_empty() && current != SECOND_CLICK && current != THIRD_CLICK && !paths.contains(&current) && std::path::Path::new(&current).is_file() {
             paths.push(current.clone());
         }
         let names = paths.iter().map(|p| std::path::Path::new(p).file_stem().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()).collect();
@@ -614,6 +613,11 @@ impl SettingsScreen {
 
     /// Los ajustes que quedaron en la pantalla, sobre una copia de `base` (todo lo que esta pantalla no muestra se conserva). Si el proxy
     /// está mal escrito, avisa con el texto del error y lleva a la sección "Red y datos".
+    /// Como `collect`, pero sin moverse de sección si algo está mal (para guardar solo mientras se usa).
+    pub fn try_collect(&mut self, base: &AppSettings) -> Result<AppSettings, String> {
+        self.collect_inner(base, true)
+    }
+
     pub fn collect(&mut self, base: &AppSettings) -> Result<AppSettings, String> {
         let result = self.collect_inner(base, true);
         if result.is_err() {
@@ -668,7 +672,6 @@ impl SettingsScreen {
         for event in events {
             match event {
                 FormEvent::Activated(id) => match id.as_str() {
-                    ID_SAVE => out.push(SettingsEvent::Save),
                     ID_CANCEL => out.push(SettingsEvent::Close),
                     ID_OPEN_DATA => out.push(SettingsEvent::OpenDataFolder),
                     ID_CLEAR_CACHE => {
@@ -687,6 +690,10 @@ impl SettingsScreen {
                         if self.delete_sound() {
                             out.push(SettingsEvent::SoundChanged);
                         }
+                    }
+                    ID_SOUND_3 => {
+                        self.set_sound_path(THIRD_CLICK);
+                        out.push(SettingsEvent::SoundChanged);
                     }
                     ID_SOUND_FILE => out.push(SettingsEvent::ChooseSound),
                     ID_SOUND_RESET => {
@@ -946,6 +953,8 @@ impl SettingsScreen {
                 let scale = canvas.scale();
                 let name = if self.sound_path.is_empty() {
                     self.sound_names[0].clone()
+                } else if self.sound_path == THIRD_CLICK {
+                    self.sound_names[2].clone()
                 } else if self.sound_path == SECOND_CLICK {
                     self.sound_names[1].clone()
                 } else {
@@ -1106,7 +1115,6 @@ mod tests {
     fn guardar_cerrar_y_escape() {
         let mut fx = fixture();
         let mut s = fx.screen(&custom());
-        assert_eq!(fx.click(&mut s, 490.0, 492.0 + TOP + 16.0), vec![SettingsEvent::Save]);
         assert_eq!(fx.click(&mut s, 600.0, 492.0 + TOP + 16.0), vec![SettingsEvent::Close]);
         assert_eq!(s.key(&mut fx.ctx(), &Key::Escape, Modifiers::NONE), vec![SettingsEvent::Close]);
         // La "x" de la barra de título también cierra Ajustes, y minimizar avisa.

@@ -452,6 +452,7 @@
  "lang.name": "日本語",
   "snd_click1": "クリック 1",
   "snd_click2": "クリック 2",
+  "snd_click3": "クリック 3",
   "snd_saved": "保存した音",
   "snd_reset": "リセット",
   "snd_volume": "音量: {0}%",
