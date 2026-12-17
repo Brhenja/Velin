@@ -458,5 +458,12 @@
   "snd_volume": "Ses düzeyi: %{0}",
   "nav_advanced": "Gelişmiş",
   "settings_search": "Ayar ara...",
-  "settings_no_results": "Eşleşen ayar yok."
+  "settings_no_results": "Eşleşen ayar yok.",
+  "help_ram": "Minecraft belleği. Genelde 2048-4096 MB yeterlidir.",
+  "help_keep_open": "Kapalıysa Velin oyun açılınca kapanır.",
+  "help_backup": "Riskli değişikliklerden önce dünyalarını yedekler.",
+  "help_files": "Klasör ve dosyaları Windows Gezgini ile açar.",
+  "help_flags": "Oyunun daha akıcı çalışması için Java ayarları.",
+  "help_proxy": "Yalnızca ağın gerektiriyorsa. Biçim: sunucu:port.",
+  "help_cache": "Geçici indirmeleri siler; dünyalar kalır."
 }

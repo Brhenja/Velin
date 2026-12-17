@@ -458,5 +458,12 @@
   "snd_volume": "Lautstärke: {0} %",
   "nav_advanced": "Erweitert",
   "settings_search": "Einstellung suchen...",
-  "settings_no_results": "Keine passende Einstellung."
+  "settings_no_results": "Keine passende Einstellung.",
+  "help_ram": "Speicher für Minecraft. Meist reichen 2048 bis 4096 MB.",
+  "help_keep_open": "Wenn aus, schließt sich Velin beim Spielstart.",
+  "help_backup": "Sichert deine Welten vor riskanten Änderungen.",
+  "help_files": "Öffnet Ordner und Dateien mit dem Windows-Explorer.",
+  "help_flags": "Java-Optionen für flüssigeres Spielen.",
+  "help_proxy": "Nur falls dein Netzwerk es braucht. Format: Server:Port.",
+  "help_cache": "Löscht temporäre Downloads; Welten und Instanzen bleiben."
 }

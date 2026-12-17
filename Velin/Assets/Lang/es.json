@@ -458,5 +458,12 @@
   "snd_volume": "Volumen: {0} %",
   "nav_advanced": "Avanzado",
   "settings_search": "Buscar ajuste...",
-  "settings_no_results": "No hay ajustes con ese nombre."
+  "settings_no_results": "No hay ajustes con ese nombre.",
+  "help_ram": "Memoria que usa Minecraft. 2048 a 4096 MB suele alcanzar.",
+  "help_keep_open": "Si la desactivás, Velin se cierra al abrir el juego.",
+  "help_backup": "Copia tus mundos antes de cambios que puedan dañarlos.",
+  "help_files": "Usa el Explorador de Windows para abrir carpetas y archivos.",
+  "help_flags": "Opciones de Java para que el juego vaya más fluido.",
+  "help_proxy": "Solo si tu red lo pide. Formato: servidor:puerto.",
+  "help_cache": "Borra descargas temporales; no toca mundos ni instancias."
 }

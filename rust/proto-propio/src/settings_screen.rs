@@ -100,6 +100,21 @@ fn results_area() -> Rect {
     px(0.0, 0.0, 472.0, 448.0)
 }
 
+/// Ayuda que se muestra abajo al pasar el mouse: sección, zona (dentro del panel) y clave del texto.
+const HELP: [(usize, [f32; 4], &str); 7] = [
+    (1, [0.0, 0.0, 300.0, 46.0], "help_ram"),
+    (1, [0.0, 126.0, 460.0, 40.0], "help_keep_open"),
+    (1, [0.0, 206.0, 460.0, 40.0], "help_backup"),
+    (3, [0.0, 152.0, 460.0, 40.0], "help_files"),
+    (2, [0.0, 246.0, 460.0, 40.0], "help_flags"),
+    (5, [0.0, 0.0, 340.0, 46.0], "help_proxy"),
+    (5, [0.0, 144.0, 220.0, 30.0], "help_cache"),
+];
+
+fn message_area() -> Rect {
+    Rect::new(12.0, 488.0 + TOP, 528.0, 40.0)
+}
+
 const SEMERU_MAJORS: [i32; 3] = [8, 17, 21];
 
 /// Lo que pasa en la pantalla de Ajustes y tiene que atender quien la maneja.
@@ -158,6 +173,8 @@ pub struct SettingsScreen {
     saved_label: String,
     saved_paths: Vec<String>,
     saved: ListView,
+    help_texts: Vec<String>,
+    help: Option<usize>,
     search: Form,
     index: Vec<(String, usize)>,
     /// La sección de cada resultado que se muestra.
@@ -271,21 +288,22 @@ impl SettingsScreen {
         let mut java = new_panel();
         java.add_text(px(0.0, 0.0, 456.0, 24.0), &loc.t("lbl_java_optional"), 14.0, false, true, false);
         java.add_text(px(0.0, 28.0, 450.0, 48.0), &loc.t("lbl_java_hint"), 11.0, true, false, true);
-        java.add_label(px(0.0, 80.0, 300.0, 20.0), &loc.t("java_graal_title"), false);
-        java.add_label(px(0.0, 106.0, 190.0, 20.0), &loc.t("java_status_missing"), false);
-        java.add(ID_GRAAL_BTN, disabled_button(px(196.0, 102.0, 120.0, 28.0), &loc.t("btn_download")));
-        let mut graal = Checkbox::new(px(330.0, 104.0, 130.0, 24.0), &loc.t("chk_java_enabled"), false);
+        // Dos filas: nombre corto y estado a la izquierda; a la derecha el botón y la casilla.
+        java.add_label(px(0.0, 84.0, 220.0, 20.0), "GraalVM 21", false);
+        java.add_text(px(0.0, 104.0, 220.0, 18.0), &loc.t("java_status_missing"), 11.0, true, false, false);
+        java.add(ID_GRAAL_BTN, disabled_button(px(230.0, 90.0, 110.0, 28.0), &loc.t("btn_download")));
+        let mut graal = Checkbox::new(px(352.0, 92.0, 110.0, 24.0), &loc.t("chk_java_enabled"), false);
         graal.enabled = false;
         java.add(ID_GRAAL_ENABLED, Control::Check(graal));
-        java.add_label(px(0.0, 128.0, 300.0, 20.0), &loc.t("java_semeru_title"), false);
+        java.add_label(px(0.0, 138.0, 70.0, 20.0), "OpenJ9", false);
+        java.add_text(px(0.0, 158.0, 220.0, 18.0), &loc.t("java_status_missing"), 11.0, true, false, false);
         let majors: Vec<String> = SEMERU_MAJORS.iter().map(|m| format!("Java {m}")).collect();
-        java.add(ID_SEMERU_MAJOR, Control::Drop(Dropdown::new(px(0.0, 150.0, 90.0, 24.0), majors, SEMERU_MAJORS.len() - 1)));
-        java.add_label(px(98.0, 154.0, 92.0, 20.0), &loc.t("java_status_missing"), false);
-        java.add(ID_SEMERU_BTN, disabled_button(px(196.0, 148.0, 120.0, 28.0), &loc.t("btn_download")));
-        let mut semeru = Checkbox::new(px(330.0, 150.0, 130.0, 24.0), &loc.t("chk_java_enabled"), false);
+        java.add(ID_SEMERU_MAJOR, Control::Drop(Dropdown::new(px(80.0, 136.0, 100.0, 24.0), majors, SEMERU_MAJORS.len() - 1)));
+        java.add(ID_SEMERU_BTN, disabled_button(px(230.0, 144.0, 110.0, 28.0), &loc.t("btn_download")));
+        let mut semeru = Checkbox::new(px(352.0, 146.0, 110.0, 24.0), &loc.t("chk_java_enabled"), false);
         semeru.enabled = false;
         java.add(ID_SEMERU_ENABLED, Control::Check(semeru));
-        java.add_text(px(0.0, 202.0, 456.0, 36.0), "Instalar o quitar estos Java desde Velin 2.0 todavía no está disponible; se hace desde la versión 1.x.", 11.0, true, false, true);
+        java.add_text(px(0.0, 196.0, 456.0, 36.0), "Instalar o quitar estos Java desde Velin 2.0 todavía no está disponible; se hace desde la versión 1.x.", 11.0, true, false, true);
 
         java.add(ID_OPT_FLAGS, check(px(0.0, 246.0, 460.0, 40.0), &loc.t("chk_optimized_flags"), settings.use_optimized_flags));
         java.add_label(px(0.0, 292.0, 400.0, 20.0), &loc.t("lbl_global_jvm"), false);
@@ -368,6 +386,8 @@ impl SettingsScreen {
             sound_names: [loc.t("snd_click1"), loc.t("snd_click2"), loc.t("snd_click3")],
             volume_template: loc.t("snd_volume"),
             saved_label: loc.t("snd_saved"),
+            help_texts: HELP.iter().map(|(_, _, key)| loc.t(key)).collect(),
+            help: None,
             search,
             index,
             found: Vec::new(),
@@ -397,6 +417,7 @@ impl SettingsScreen {
         }
         self.panels[self.section].blur(window_rect());
         self.section = index;
+        self.help = None;
         self.nav.selected = NAV.iter().position(|row| *row == Some(index));
         self.base.mark_all(window_rect());
     }
@@ -466,7 +487,7 @@ impl SettingsScreen {
     /// Muestra (o borra, con "") un aviso abajo a la izquierda.
     pub fn set_message(&mut self, text: &str) {
         self.message = text.to_string();
-        self.base.mark(Rect::new(12.0, 488.0 + TOP, 420.0, 40.0));
+        self.base.mark(message_area());
     }
 
     // ───────── Sonido ─────────
@@ -720,6 +741,15 @@ impl SettingsScreen {
             self.drag_volume(x);
             return;
         }
+        let help = if self.searching() {
+            None
+        } else {
+            HELP.iter().position(|&(section, [hx, hy, w, h], _)| section == self.section && px(hx, hy, w, h).contains(x, y))
+        };
+        if help != self.help {
+            self.help = help;
+            self.base.mark(message_area());
+        }
         if self.title.mouse_move(x, y) {
             let r = self.title.rect();
             self.base.mark(r);
@@ -904,10 +934,15 @@ impl SettingsScreen {
         self.base.draw_with(canvas, text, fonts, region, |canvas, text| {
             self.draw_nav(canvas, text, fonts, &theme);
             self.title.draw(canvas, text, fonts, &theme);
-            if !self.message.is_empty() {
-                let scale = canvas.scale();
-                let shown = text.ellipsize(fonts.plain, &self.message, 12.0, scale, 420.0);
-                text.draw(canvas, fonts.plain, &shown, 12.0, 498.0 + TOP, 12.0, theme.accent);
+            let scale = canvas.scale();
+            let (line, color) = if !self.message.is_empty() {
+                (self.message.as_str(), theme.accent)
+            } else {
+                (self.help.map_or("", |i| self.help_texts[i].as_str()), theme.text.mix(theme.bg, 0.3))
+            };
+            if !line.is_empty() {
+                let shown = text.ellipsize(fonts.plain, line, 12.0, scale, message_area().w);
+                text.draw(canvas, fonts.plain, &shown, 12.0, 498.0 + TOP, 12.0, color);
             }
         });
         self.search.draw_with(canvas, text, fonts, region, |_, _| {});
@@ -1253,7 +1288,7 @@ mod tests {
         assert_eq!(fx.click(&mut s, cf.x + 10.0, cf.y + 8.0), vec![SettingsEvent::OpenUrl("https://console.curseforge.com/".to_string())]);
         // Java: los botones de descargar están apagados.
         s.select_section(2);
-        let graal = px(196.0, 102.0, 120.0, 28.0);
+        let graal = px(230.0, 90.0, 110.0, 28.0);
         assert!(fx.click(&mut s, graal.x + 10.0, graal.y + 10.0).is_empty());
     }
 

@@ -458,5 +458,12 @@
   "snd_volume": "Volume: {0}%",
   "nav_advanced": "Advanced",
   "settings_search": "Search settings...",
-  "settings_no_results": "No settings match."
+  "settings_no_results": "No settings match.",
+  "help_ram": "Memory for Minecraft. 2048 to 4096 MB is usually enough.",
+  "help_keep_open": "If off, Velin closes when the game opens.",
+  "help_backup": "Copies your worlds before changes that could damage them.",
+  "help_files": "Uses Windows Explorer to open folders and files.",
+  "help_flags": "Java options that help the game run smoother.",
+  "help_proxy": "Only if your network needs it. Format: server:port.",
+  "help_cache": "Deletes temporary downloads; worlds and instances stay."
 }

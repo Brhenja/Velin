@@ -458,5 +458,12 @@
   "snd_volume": "音量: {0}%",
   "nav_advanced": "詳細",
   "settings_search": "設定を検索...",
-  "settings_no_results": "該当する設定はありません。"
+  "settings_no_results": "該当する設定はありません。",
+  "help_ram": "Minecraft用のメモリ。通常は2048～4096 MBで十分です。",
+  "help_keep_open": "オフにすると、ゲーム起動時にVelinが閉じます。",
+  "help_backup": "危険な変更の前にワールドをコピーします。",
+  "help_files": "フォルダーやファイルをエクスプローラーで開きます。",
+  "help_flags": "ゲームを滑らかにするJavaの設定です。",
+  "help_proxy": "ネットワークで必要な場合のみ。形式: サーバー:ポート",
+  "help_cache": "一時ファイルを削除します。ワールドは残ります。"
 }

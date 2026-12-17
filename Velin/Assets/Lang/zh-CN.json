@@ -458,5 +458,12 @@
   "snd_volume": "音量：{0}%",
   "nav_advanced": "高级",
   "settings_search": "搜索设置...",
-  "settings_no_results": "没有匹配的设置。"
+  "settings_no_results": "没有匹配的设置。",
+  "help_ram": "Minecraft 使用的内存，通常 2048 到 4096 MB 足够。",
+  "help_keep_open": "关闭后，游戏启动时 Velin 会退出。",
+  "help_backup": "在可能损坏世界的更改前先备份。",
+  "help_files": "使用 Windows 资源管理器打开文件夹和文件。",
+  "help_flags": "让游戏更流畅的 Java 参数。",
+  "help_proxy": "仅在网络需要时填写。格式：服务器:端口",
+  "help_cache": "删除临时下载文件，不影响世界和实例。"
 }

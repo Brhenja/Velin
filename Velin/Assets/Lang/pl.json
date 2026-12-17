@@ -458,5 +458,12 @@
   "snd_volume": "Głośność: {0}%",
   "nav_advanced": "Zaawansowane",
   "settings_search": "Szukaj ustawienia...",
-  "settings_no_results": "Brak pasujących ustawień."
+  "settings_no_results": "Brak pasujących ustawień.",
+  "help_ram": "Pamięć dla Minecrafta. Zwykle wystarcza 2048–4096 MB.",
+  "help_keep_open": "Po wyłączeniu Velin zamyka się przy starcie gry.",
+  "help_backup": "Kopiuje światy przed ryzykownymi zmianami.",
+  "help_files": "Otwiera foldery i pliki w Eksploratorze Windows.",
+  "help_flags": "Opcje Javy dla płynniejszej gry.",
+  "help_proxy": "Tylko gdy wymaga tego sieć. Format: serwer:port.",
+  "help_cache": "Usuwa pliki tymczasowe; światy zostają."
 }

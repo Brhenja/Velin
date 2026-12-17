@@ -458,5 +458,12 @@
   "snd_volume": "Volume: {0}%",
   "nav_advanced": "Avanzate",
   "settings_search": "Cerca impostazione...",
-  "settings_no_results": "Nessuna impostazione trovata."
+  "settings_no_results": "Nessuna impostazione trovata.",
+  "help_ram": "Memoria per Minecraft. Di solito bastano 2048-4096 MB.",
+  "help_keep_open": "Se disattivato, Velin si chiude all’avvio del gioco.",
+  "help_backup": "Copia i tuoi mondi prima di modifiche rischiose.",
+  "help_files": "Apre cartelle e file con Esplora file di Windows.",
+  "help_flags": "Opzioni Java per un gioco più fluido.",
+  "help_proxy": "Solo se la tua rete lo richiede. Formato: server:porta.",
+  "help_cache": "Elimina i download temporanei; i mondi restano."
 }

@@ -458,5 +458,12 @@
   "snd_volume": "음량: {0}%",
   "nav_advanced": "고급",
   "settings_search": "설정 검색...",
-  "settings_no_results": "일치하는 설정이 없습니다."
+  "settings_no_results": "일치하는 설정이 없습니다.",
+  "help_ram": "마인크래프트 메모리. 보통 2048~4096MB면 충분합니다.",
+  "help_keep_open": "끄면 게임이 열릴 때 Velin이 닫힙니다.",
+  "help_backup": "위험한 변경 전에 월드를 복사합니다.",
+  "help_files": "Windows 탐색기로 폴더와 파일을 엽니다.",
+  "help_flags": "게임을 부드럽게 하는 Java 옵션입니다.",
+  "help_proxy": "네트워크에서 필요할 때만. 형식: 서버:포트",
+  "help_cache": "임시 다운로드를 삭제합니다. 월드는 남습니다."
 }
