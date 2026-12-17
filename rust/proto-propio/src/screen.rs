@@ -6,7 +6,7 @@
 //! `MainEvent`s. Por eso se puede probar sin abrir ninguna ventana.
 
 use velin_ui::{
-    Button, ButtonStyle, Canvas, Control, Dropdown, Form, FormEvent, IconKind, Key, ListView, Modifiers, ProgressBar, Rect, RgbaImage, TextCtx, TextEngine, TitleBar,
+    Button, ButtonStyle, Canvas, ContextMenu, MenuItem, Control, Dropdown, Form, FormEvent, IconKind, Key, ListView, Modifiers, ProgressBar, Rect, RgbaImage, TextCtx, TextEngine, TitleBar,
     TitleHit, UiFonts, UiTheme, TITLE_BAR_HEIGHT,
 };
 
@@ -72,6 +72,42 @@ fn action_of(id: &str) -> Option<Action> {
     ACTIONS.iter().find(|(_, i)| *i == id).map(|(a, _)| *a)
 }
 
+/// Las opciones del clic derecho sobre una instancia.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuAction {
+    LaunchOptions,
+    ChangeVersion,
+    CheckModUpdates,
+    UpdateModpack,
+    Backups,
+    ViewLog,
+    MoveToGroup,
+    Duplicate,
+    Rename,
+    Export,
+    Shortcut,
+    Delete,
+}
+
+/// El menú, en orden (`None` = separador), con la clave de idioma de cada texto.
+pub const MENU: [(Option<(MenuAction, &str)>, &str); 15] = [
+    (Some((MenuAction::LaunchOptions, "ctx_launch_options")), "Opciones de lanzamiento..."),
+    (Some((MenuAction::ChangeVersion, "ctx_change_version")), "Cambiar versión / loader..."),
+    (Some((MenuAction::CheckModUpdates, "btn_check_updates")), "Revisar actualizaciones de mods"),
+    (Some((MenuAction::UpdateModpack, "ctx_update_modpack")), "Actualizar modpack..."),
+    (None, ""),
+    (Some((MenuAction::Backups, "ctx_backups")), "Copias de seguridad..."),
+    (Some((MenuAction::ViewLog, "ctx_console")), "Ver consola / log"),
+    (Some((MenuAction::MoveToGroup, "ctx_group")), "Mover a grupo..."),
+    (None, ""),
+    (Some((MenuAction::Duplicate, "ctx_duplicate")), "Duplicar..."),
+    (Some((MenuAction::Rename, "ctx_rename")), "Renombrar..."),
+    (Some((MenuAction::Export, "ctx_export")), "Exportar a .zip..."),
+    (Some((MenuAction::Shortcut, "ctx_shortcut")), "Crear acceso directo..."),
+    (None, ""),
+    (Some((MenuAction::Delete, "ctx_delete")), "Eliminar"),
+];
+
 /// Lo que le pasa a la ventana principal y tiene que atender quien la maneja.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MainEvent {
@@ -87,6 +123,8 @@ pub enum MainEvent {
     DragWindow,
     Minimize,
     Close,
+    /// Se eligió una opción del clic derecho (la instancia es la elegida).
+    Menu(MenuAction),
 }
 
 /// Los textos de la ventana (salen del idioma elegido).
@@ -143,6 +181,8 @@ pub struct MainScreen {
     account_label: String,
     busy: bool,
     last_click: Option<(u64, usize)>,
+    menu: Option<ContextMenu>,
+    menu_labels: Vec<String>,
 }
 
 fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
@@ -234,6 +274,8 @@ impl MainScreen {
             account_label: String::new(),
             busy: false,
             last_click: None,
+            menu: None,
+            menu_labels: MENU.iter().map(|(_, label)| label.to_string()).collect(),
         };
         screen.apply_enabled();
         screen
@@ -241,6 +283,65 @@ impl MainScreen {
 
     pub fn window_rect() -> Rect {
         Rect::new(0.0, 0.0, WINDOW_WIDTH, WINDOW_HEIGHT)
+    }
+
+    // ───────── Menú del clic derecho ─────────
+
+    /// Los textos del menú en el idioma elegido, en el mismo orden que `MENU` (vacío en los separadores).
+    pub fn set_menu_labels(&mut self, labels: Vec<String>) {
+        self.menu_labels = labels;
+    }
+
+    pub fn menu(&self) -> Option<&ContextMenu> {
+        self.menu.as_ref()
+    }
+
+    pub fn close_menu(&mut self) {
+        if let Some(menu) = self.menu.take() {
+            self.form.mark(menu.rect.inset(-2.0));
+        }
+    }
+
+    /// Clic derecho: sobre una instancia la elige y abre el menú; en otro lado solo cierra el que hubiera.
+    pub fn right_down(&mut self, x: f32, y: f32) -> Vec<MainEvent> {
+        self.close_menu();
+        if self.form.has_open_list() {
+            return Vec::new();
+        }
+        let Some(row) = self.list.row_at(x, y) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        if self.list.selected != Some(row) {
+            self.list.selected = Some(row);
+            self.apply_enabled();
+            self.form.mark(Self::window_rect());
+            out.push(MainEvent::SelectionChanged(Some(row)));
+        }
+        self.last_click = None;
+        let busy = self.busy;
+        let items = MENU
+            .iter()
+            .zip(&self.menu_labels)
+            .map(|((entry, _), label)| {
+                // Con el juego preparándose no se puede mover ni borrar la carpeta.
+                let locked = busy && matches!(entry, Some((MenuAction::Duplicate | MenuAction::Rename | MenuAction::Delete, _)));
+                MenuItem { label: if entry.is_some() { label.clone() } else { String::new() }, enabled: !locked }
+            })
+            .collect();
+        let bounds = rect(0.0, 0.0, WINDOW_WIDTH, CONTENT_HEIGHT);
+        let menu = ContextMenu::new(items, x, y, bounds);
+        self.form.mark(menu.rect.inset(-2.0));
+        self.menu = Some(menu);
+        out
+    }
+
+    fn choose_menu_item(&mut self, index: Option<usize>) -> Vec<MainEvent> {
+        let Some(action) = index.and_then(|i| MENU.get(i)).and_then(|(entry, _)| *entry).map(|(a, _)| a) else {
+            return Vec::new();
+        };
+        self.close_menu();
+        vec![MainEvent::Menu(action)]
     }
 
     // ───────── Estado ─────────
@@ -288,6 +389,7 @@ impl MainScreen {
         }
         self.list = list;
         self.last_click = None;
+        self.close_menu();
         self.apply_enabled();
         self.form.mark(rect.inset(-2.0));
     }
@@ -325,6 +427,7 @@ impl MainScreen {
 
     /// Mientras se lanza el juego: se desactiva casi todo y aparece Cancelar.
     pub fn set_busy(&mut self, busy: bool) {
+        self.close_menu();
         self.busy = busy;
         if let Some(b) = self.form.button_mut(id_of(Action::Cancel)) {
             b.visible = busy;
@@ -413,6 +516,13 @@ impl MainScreen {
         if self.title.mouse_move(x, y) {
             self.form.mark(self.title.rect());
         }
+        if let Some(menu) = self.menu.as_mut() {
+            if menu.set_hover(x, y) {
+                let zone = menu.rect;
+                self.form.mark(zone.inset(-2.0));
+            }
+            return Vec::new();
+        }
         let events = self.form.mouse_move(ctx, x, y);
         self.convert(events)
     }
@@ -425,6 +535,15 @@ impl MainScreen {
     }
 
     pub fn mouse_down(&mut self, ctx: &mut TextCtx, x: f32, y: f32, mods: Modifiers, now_ms: u64) -> Vec<MainEvent> {
+        // Con el menú abierto, el clic elige una opción o lo cierra; no le llega a lo de abajo.
+        if let Some(menu) = &self.menu {
+            if menu.rect.contains(x, y) {
+                let index = menu.item_at(x, y);
+                return self.choose_menu_item(index);
+            }
+            self.close_menu();
+            return Vec::new();
+        }
         // La barra de título.
         let hit = self.title.mouse_down(x, y);
         if hit != TitleHit::None {
@@ -471,6 +590,7 @@ impl MainScreen {
 
     /// La rueda del mouse. true si algo cambió.
     pub fn wheel(&mut self, x: f32, y: f32, lines: f32) -> bool {
+        self.close_menu();
         if self.form.has_open_list() {
             self.form.wheel(x, y, lines);
             return self.form.has_damage();
@@ -483,6 +603,23 @@ impl MainScreen {
     }
 
     pub fn key(&mut self, ctx: &mut TextCtx, key: &Key, mods: Modifiers) -> Vec<MainEvent> {
+        if let Some(menu) = self.menu.as_mut() {
+            let zone = menu.rect.inset(-2.0);
+            match key {
+                Key::Up => menu.step(false),
+                Key::Down => menu.step(true),
+                Key::Enter => {
+                    let index = menu.hovered;
+                    return self.choose_menu_item(index);
+                }
+                Key::Escape => {
+                    self.close_menu();
+                }
+                _ => {}
+            }
+            self.form.mark(zone);
+            return Vec::new();
+        }
         // Con un control con el foco (o una lista abierta), el teclado es de él. Si no, las flechas recorren las instancias y Enter juega.
         if self.form.has_open_list() || self.form.focus_id().is_some() {
             let events = self.form.key(ctx, key, mods);
@@ -539,6 +676,16 @@ impl MainScreen {
 
             self.title.draw(canvas, text, fonts, &theme);
         });
+        // El menú va después de los controles, para quedar arriba de todo.
+        if let Some(menu) = &self.menu {
+            if let Some(r) = region {
+                canvas.push_clip(r);
+            }
+            menu.draw(canvas, text, fonts, &theme);
+            if region.is_some() {
+                canvas.pop_clip();
+            }
+        }
     }
 }
 
@@ -546,6 +693,23 @@ impl MainScreen {
 mod tests {
     use super::*;
     use velin_ui::MemoryClipboard;
+
+    #[test]
+    fn el_clic_derecho_abre_el_menu_y_elige_una_opcion() {
+        let mut env = env();
+        let mut s = screen(3);
+        let (x, y) = (s.list.rect.x + 20.0, s.list.rect.y + 38.0 + 10.0);
+        assert_eq!(s.right_down(x, y), vec![MainEvent::SelectionChanged(Some(1))]);
+        let last = MENU.len() - 1;
+        let item = s.menu().expect("menú abierto").item_rect(last);
+        let mut ctx = TextCtx { text: &mut env.text, fonts: env.fonts, scale: 1.0, clipboard: &mut env.clip };
+        assert_eq!(s.mouse_down(&mut ctx, item.x + 10.0, item.y + 5.0, Modifiers::NONE, 0), vec![MainEvent::Menu(MenuAction::Delete)]);
+        assert!(s.menu().is_none());
+        // Escape lo cierra; fuera de la lista no se abre.
+        s.right_down(x, y);
+        assert!(s.key(&mut ctx, &Key::Escape, Modifiers::NONE).is_empty() && s.menu().is_none());
+        assert!(s.right_down(500.0, 400.0).is_empty() && s.menu().is_none());
+    }
 
     struct Env {
         text: TextEngine,

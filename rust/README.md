@@ -68,7 +68,7 @@ Lo que sigue (por tandas, cada una se verifica en Actions antes de pasar a la si
 
 ## velin-cli (arrancar Minecraft sin interfaz)
 
-Ejecutable de consola para probar de punta a punta lo que ya hay en `velin-core`. Se baja de Actions (artefacto `velin-cli`). Usa la
+Ejecutable de consola para probar de punta a punta lo que ya hay en `velin-core`. Actions ya no lo compila ni lo prueba (el código queda en el repo). Usa la
 carpeta `data/` de al lado del `.exe` o la de la variable `VELIN_BASE_DIR` (para compartir datos con Velin 1.x).
 
 ```
@@ -100,5 +100,6 @@ La referencia completa está en `docs/HANDOFF.md` (sección "Velin 2.0 (Rust)").
 - [x] Núcleo: instancias, descargas, Java, lanzamiento, cuentas offline y Microsoft, ajustes, temas, idiomas.
 - [x] Interfaz propia: ventana principal (estilos New y Legacy), Ajustes de 7 secciones, Nueva instancia, Cuentas, confirmaciones; ventanas hijas no modales.
 - [x] Núcleo del sonido de clic (`sound.rs`), renombrar y duplicar instancias (`instances.rs`), tema `future.json` base.
-- [ ] Menú del clic derecho, UI del sonido, rediseño de Ajustes, animaciones, tema Future completo.
+- [x] Menú del clic derecho (tanda 17, falta compilar).
+- [ ] UI del sonido, rediseño de Ajustes, animaciones, tema Future completo.
 - [ ] Mods, Contenido, Modpacks, opciones de lanzamiento, copias de seguridad, importar, Vault, Información, actualizaciones, Java opcional, skins, Linux, instalador.

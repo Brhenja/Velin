@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use proto_propio::screen::{Action, MainEvent, MainScreen, Texts, WINDOW_HEIGHT, WINDOW_WIDTH};
+use proto_propio::screen::{Action, MainEvent, MainScreen, MenuAction, Texts, MENU, WINDOW_HEIGHT, WINDOW_WIDTH};
 use proto_propio::accounts_screen::{AccountsEvent, AccountsScreen, ACCOUNTS_SIZE};
 use proto_propio::dialogs::{DialogEvent, DialogScreen};
 use proto_propio::settings_screen::{SettingsEvent, SettingsScreen, SETTINGS_HEIGHT};
@@ -174,6 +174,8 @@ enum UserEvent {
     DeviceCode(Result<DeviceCodeInfo, String>),
     /// Terminó el inicio de sesión de Microsoft (o se canceló / falló).
     MicrosoftLogin(Result<MicrosoftAuthResult, String>),
+    /// Terminó de duplicarse una instancia (nombre de la copia).
+    Duplicated(Result<String, String>),
 }
 
 /// El idioma del sistema (por ejemplo "es-AR"), para elegir uno cuando el de `settings.json` no se puede usar.
@@ -498,6 +500,8 @@ struct App {
     close_requested: bool,
     /// Para cortar el inicio de sesión de Microsoft que está esperando (si lo hay).
     login_cancel: Option<CancelToken>,
+    /// Se está duplicando una instancia en otro hilo.
+    copying: bool,
 }
 
 impl App {
@@ -544,6 +548,7 @@ impl App {
             playing: false,
             close_requested: false,
             login_cancel: None,
+            copying: false,
         };
         let group = app.app_settings.group_filter.clone();
         app.reload_instances(None, Some(group));
@@ -573,7 +578,7 @@ impl App {
 
     /// La ventana principal con el estilo (Velin New o Legacy), el tema y el idioma de los ajustes.
     fn build_main_screen(loc: &Localization, theme: &UiTheme, settings: &AppSettings) -> MainScreen {
-        MainScreen::new(
+        let mut screen = MainScreen::new(
             &App::make_texts(loc),
             theme.clone(),
             &loc.t("main_title"),
@@ -583,7 +588,9 @@ impl App {
             vec![loc.t("group_all")],
             0,
             font_choices::is_new_style(Some(settings.ui_style.as_str())),
-        )
+        );
+        screen.set_menu_labels(MENU.iter().map(|(entry, _)| entry.map(|(_, key)| loc.t(key)).unwrap_or_default()).collect());
+        screen
     }
 
     /// El tema con ese nombre (sin importar mayúsculas), o el de Velin si no existe.
@@ -634,7 +641,7 @@ impl App {
         self.screen.set_cards(cards, selected);
         self.update_account_label();
         if self.all_instances.is_empty() && !self.screen.is_busy() {
-            self.screen.set_status("No hay instancias todavía. Creá una con: velin-cli crear <nombre> <version-mc>");
+            self.screen.set_status("No hay instancias todavía. Creá una con el botón \"+\" o \"Nueva instancia\".");
         }
     }
 
@@ -663,7 +670,7 @@ impl App {
         let Some(instance) = self.selected_instance().cloned() else {
             return;
         };
-        if self.screen.is_busy() {
+        if self.screen.is_busy() || self.copying {
             return;
         }
         let cancel = CancelToken::new();
@@ -720,6 +727,16 @@ impl App {
 
     fn on_user_event(&mut self, event: UserEvent) {
         match event {
+            UserEvent::Duplicated(result) => {
+                self.copying = false;
+                match result {
+                    Ok(name) => {
+                        self.reload_instances(Some(name), None);
+                        self.screen.set_status("");
+                    }
+                    Err(e) => self.screen.set_status(e),
+                }
+            }
             UserEvent::Manifest(result) => {
                 let id = self.new_instance_window();
                 let events = self.dialog_mut().map(|d| d.set_manifest(result)).unwrap_or_default();
@@ -852,6 +869,7 @@ impl App {
                     let keep = self.selected_instance().map(|i| i.name.clone());
                     self.reload_instances(keep, Some(name));
                 }
+                MainEvent::Menu(action) => self.on_menu(action),
                 MainEvent::Action(Action::Settings) => self.open_settings(),
                 MainEvent::Action(Action::Accounts) => self.open_accounts(),
                 MainEvent::Action(Action::Add) => self.open_new_instance(),
@@ -920,6 +938,9 @@ impl App {
 
     /// Pregunta si se elimina la instancia elegida (o la elimina de una si la confirmación está apagada en Ajustes).
     fn ask_delete_instance(&mut self) {
+        if self.copying {
+            return;
+        }
         let Some(instance) = self.selected_instance().cloned() else {
             return;
         };
@@ -947,6 +968,82 @@ impl App {
                 self.screen.set_status("");
             }
             Err(e) => self.screen.set_status(e),
+        }
+    }
+
+    // ───────── Menú del clic derecho ─────────
+
+    fn on_menu(&mut self, action: MenuAction) {
+        let Some(instance) = self.selected_instance().cloned() else {
+            return;
+        };
+        let changes_folder = matches!(action, MenuAction::Duplicate | MenuAction::Rename | MenuAction::Delete);
+        if changes_folder && (self.playing || self.copying) {
+            self.screen.set_status("Esperá a que se cierre el juego o termine la copia.");
+            return;
+        }
+        match action {
+            MenuAction::Delete => self.ask_delete_instance(),
+            MenuAction::ViewLog => {
+                let log = instance.instance_dir(&self.paths).join("velin-launch.log");
+                if log.is_file() {
+                    // Con el Bloc de notas: no depende de qué programa abra los ".log" ni de los símbolos del nombre.
+                    #[cfg(windows)]
+                    let _ = std::process::Command::new("notepad").arg(&log).spawn();
+                    #[cfg(not(windows))]
+                    open_target(&log.to_string_lossy());
+                } else {
+                    self.screen.set_status("Esta instancia todavía no tiene log: se crea al jugar.");
+                }
+            }
+            MenuAction::Rename => self.ask_instance_text("rename", "ctx_rename", &instance.name, &instance.name),
+            MenuAction::Duplicate => self.ask_instance_text("duplicate", "ctx_duplicate", &instance.name, &format!("{} (2)", instance.name)),
+            MenuAction::MoveToGroup => self.ask_instance_text("group", "ctx_group", &instance.name, &instance.group),
+            _ => self.screen.set_status("Esa parte todavía no está en Velin 2.0."),
+        }
+    }
+
+    fn ask_instance_text(&mut self, what: &str, key: &str, name: &str, initial: &str) {
+        let label = self.loc.t(key).trim_end_matches('.').to_string();
+        let message = format!("{label}: {name}");
+        let accept = if what == "duplicate" { label.clone() } else { self.loc.t("btn_save") };
+        let dialog = DialogScreen::prompt(self.ui_theme.clone(), "Velin", &message, initial, &accept, &self.loc.t("btn_cancel"), &format!("{what}:{name}"));
+        self.open_dialog(dialog);
+    }
+
+    fn apply_instance_prompt(&mut self, what: &str, name: &str, value: &str) {
+        let Some(mut instance) = self.all_instances.iter().find(|i| i.name == name).cloned() else {
+            return;
+        };
+        match what {
+            "rename" => match instances::rename(&self.paths, &instance, value) {
+                Ok(renamed) => {
+                    self.reload_instances(Some(renamed.name), None);
+                    self.screen.set_status("");
+                }
+                Err(e) => self.screen.set_status(e),
+            },
+            "group" => {
+                instance.group = value.trim().to_string();
+                match instance.save(&self.paths) {
+                    Ok(()) => self.reload_instances(Some(instance.name.clone()), None),
+                    Err(e) => self.screen.set_status(format!("No se pudo guardar: {e}")),
+                }
+            }
+            "duplicate" => {
+                // Copiar mundos y mods puede tardar: va en otro hilo.
+                self.copying = true;
+                self.screen.set_status("Duplicando la instancia...");
+                let (paths, value) = (self.paths.clone(), value.to_string());
+                let proxy = Mutex::new(self.proxy.clone());
+                std::thread::spawn(move || {
+                    let result = instances::duplicate(&paths, &instance, &value).map(|copy| copy.name);
+                    if let Ok(p) = proxy.lock() {
+                        let _ = p.send_event(UserEvent::Duplicated(result));
+                    }
+                });
+            }
+            _ => {}
         }
     }
 
@@ -1400,6 +1497,8 @@ impl App {
                     self.close_child(id);
                     if tag == "offline_name" {
                         self.add_offline_account(&value);
+                    } else if let Some((what, name)) = tag.split_once(':') {
+                        self.apply_instance_prompt(what, name, &value);
                     }
                     return;
                 }
@@ -1689,6 +1788,16 @@ impl ApplicationHandler<UserEvent> for App {
                 if self.close_requested {
                     event_loop.exit();
                 }
+            }
+            WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Right, .. } if is_main => {
+                let (x, y) = self.main.as_ref().map(|m| m.mouse).unwrap_or((0.0, 0.0));
+                let events = self.screen.right_down(x, y);
+                self.handle_main_events(events);
+                self.redraw_if_damaged();
+            }
+            WindowEvent::Focused(false) if is_main => {
+                self.screen.close_menu();
+                self.redraw_if_damaged();
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 let lines = match delta {
