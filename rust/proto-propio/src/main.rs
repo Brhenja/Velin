@@ -1193,12 +1193,6 @@ impl App {
         }
     }
 
-    fn request_redraw(&self) {
-        if let Some(m) = &self.main {
-            m.window.request_redraw();
-        }
-    }
-
     /// Crea una ventana sin bordes (la barra de título la dibuja Velin) con su superficie de dibujo.
     fn make_win(&self, event_loop: &ActiveEventLoop, attributes: winit::window::WindowAttributes) -> Option<Win> {
         let window = match event_loop.create_window(attributes.with_visible(false)) {

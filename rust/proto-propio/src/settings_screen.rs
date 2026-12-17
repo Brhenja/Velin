@@ -906,7 +906,14 @@ impl SettingsScreen {
         self.search.draw_with(canvas, text, fonts, region, |_, _| {});
         if self.query().is_empty() && self.search.focus_id().is_none() {
             let at = search_box();
+            // Recortado a la zona a redibujar: si no, el texto se pinta encima de sí mismo y queda más oscuro.
+            if let Some(r) = region {
+                canvas.push_clip(r);
+            }
             text.draw(canvas, fonts.plain, &self.search_hint, at.x + 8.0, at.y + 5.0, 12.0, theme.input_text.mix(theme.input_bg, 0.45));
+            if region.is_some() {
+                canvas.pop_clip();
+            }
         }
         if self.searching() {
             if let Some(r) = region {
