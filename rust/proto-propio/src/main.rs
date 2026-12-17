@@ -1074,9 +1074,6 @@ impl App {
     // ───────── Menú del clic derecho ─────────
 
     fn on_menu(&mut self, action: MenuAction) {
-        if self.app_settings.click_sound_enabled {
-            self.click.play();
-        }
         let Some(instance) = self.selected_instance().cloned() else {
             return;
         };
@@ -1658,7 +1655,6 @@ impl App {
                 let mut ctx = TextCtx { text: &mut self.text, fonts: self.fonts, scale, clipboard: &mut self.clipboard };
                 self.children[i].kind.key(&mut ctx, &key, mods)
             };
-            self.play_click();
             self.handle_child_events(id, events);
         } else {
             let scale = self.main.as_ref().map(|m| m.window.scale_factor() as f32).unwrap_or(1.0);
@@ -1666,7 +1662,6 @@ impl App {
                 let mut ctx = TextCtx { text: &mut self.text, fonts: self.fonts, scale, clipboard: &mut self.clipboard };
                 self.screen.key(&mut ctx, &key, mods)
             };
-            self.play_click();
             self.handle_main_events(events);
         }
         self.redraw_if_damaged();
@@ -1736,6 +1731,10 @@ impl App {
     fn on_mouse_button(&mut self, id: WindowId, state: ElementState) {
         let now = self.now_ms();
         let mods = self.mods;
+        // Suena al tocar en cualquier lado. "Probar" actúa al soltar, así que su sonido queda por encima.
+        if state == ElementState::Pressed {
+            self.play_click();
+        }
         if let Some(i) = self.children.iter().position(|c| c.win.window.id() == id) {
             let scale = self.children[i].win.window.scale_factor() as f32;
             let (x, y) = self.children[i].win.mouse;
@@ -1746,8 +1745,6 @@ impl App {
                 }
                 ElementState::Released => self.children[i].kind.mouse_up(x, y),
             };
-            // Antes de atender los eventos: así "Probar" suena por encima del clic.
-            self.play_click();
             self.handle_child_events(id, events);
         } else if self.main.as_ref().map_or(false, |m| m.window.id() == id) {
             let scale = self.main.as_ref().map(|m| m.window.scale_factor() as f32).unwrap_or(1.0);
@@ -1759,15 +1756,13 @@ impl App {
                 }
                 ElementState::Released => self.screen.mouse_up(x, y),
             };
-            self.play_click();
             self.handle_main_events(events);
         }
         self.redraw_if_damaged();
     }
 
-    /// Toca el clic si se apretó un botón (y el sonido está activado).
-    fn play_click(&mut self) {
-        if velin_ui::take_click() && self.app_settings.click_sound_enabled {
+    fn play_click(&self) {
+        if self.app_settings.click_sound_enabled {
             self.click.play();
         }
     }
@@ -1925,6 +1920,7 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Right, .. } if is_main => {
+                self.play_click();
                 let (x, y) = self.main.as_ref().map(|m| m.mouse).unwrap_or((0.0, 0.0));
                 let events = self.screen.right_down(x, y);
                 self.handle_main_events(events);
@@ -1934,6 +1930,7 @@ impl ApplicationHandler<UserEvent> for App {
                 self.screen.close_menu();
                 self.redraw_if_damaged();
             }
+            WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Right, .. } => self.play_click(),
             WindowEvent::MouseWheel { delta, .. } => {
                 let lines = match delta {
                     MouseScrollDelta::LineDelta(_, y) => y,

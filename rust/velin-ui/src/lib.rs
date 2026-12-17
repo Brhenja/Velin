@@ -23,7 +23,7 @@ pub use editor::TextEditor;
 pub use icons::{draw_icon, IconKind};
 pub use image::RgbaImage;
 pub use titlebar::{TitleBar, TitleHit, TITLE_BAR_HEIGHT};
-pub use form::{take_click, Control, Form, FormEvent, Label};
+pub use form::{Control, Form, FormEvent, Label};
 pub use menu::{ContextMenu, MenuItem};
 pub use input::{Clipboard, Key, KeyResult, MemoryClipboard, Modifiers};
 pub use text::{FontId, TextEngine};

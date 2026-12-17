@@ -1,8 +1,8 @@
 //! El sonido del clic. Solo WAV (sin librerías de decodificación): se lee el archivo, se le aplica el volumen a las muestras y se
 //! reproduce desde la memoria. En Windows suena con `PlaySound` (winmm); en los demás sistemas todavía no suena (queda para el port a Linux).
 //!
-//! Límite conocido: `PlaySound` toca de a un sonido por vez (un clic nuevo corta al anterior). El C# mezcla varios a la vez; eso queda
-//! para más adelante.
+//! En Windows los clics se superponen: se usan varias voces de `waveOut` (winmm), sin hilos ni librerías. Si el formato no se puede
+//! abrir así, se toca con `PlaySound`, que corta el sonido anterior.
 
 use std::sync::{Arc, Mutex};
 
@@ -101,6 +101,8 @@ pub fn prepare_click(custom_path: &str, volume_percent: i32) -> Vec<u8> {
 pub struct ClickPlayer {
     current: Mutex<Option<Arc<Vec<u8>>>>,
     retired: Mutex<Vec<Arc<Vec<u8>>>>,
+    #[cfg(windows)]
+    voices: Mutex<voices::Voices>,
 }
 
 impl ClickPlayer {
@@ -111,6 +113,9 @@ impl ClickPlayer {
     /// Arma el sonido con el archivo y el volumen de los ajustes (se llama al arrancar y cuando cambian).
     pub fn set(&self, custom_path: &str, volume_percent: i32) {
         let new = Arc::new(prepare_click(custom_path, volume_percent));
+        // Las voces abiertas apuntan al sonido anterior: se cierran y se vuelven a abrir al tocar.
+        #[cfg(windows)]
+        self.voices.lock().unwrap_or_else(|e| e.into_inner()).clear();
         let mut current = self.current.lock().unwrap_or_else(|e| e.into_inner());
         let mut retired = self.retired.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(old) = current.replace(new) {
@@ -126,6 +131,10 @@ impl ClickPlayer {
     pub fn play(&self) {
         let sound = self.current.lock().unwrap_or_else(|e| e.into_inner()).clone();
         if let Some(sound) = sound {
+            #[cfg(windows)]
+            if self.voices.lock().unwrap_or_else(|e| e.into_inner()).play(&sound) {
+                return;
+            }
             play_memory(&sound);
         }
     }
@@ -154,6 +163,152 @@ fn play_memory(sound: &Arc<Vec<u8>>) {
 
 #[cfg(not(windows))]
 fn play_memory(_sound: &Arc<Vec<u8>>) {}
+
+#[cfg(windows)]
+mod voices {
+    use super::{parse_wav, Arc};
+
+    /// Cuántos clics pueden sonar a la vez; con más, se reinicia el más viejo.
+    const MAX_VOICES: usize = 8;
+    const WAVE_MAPPER: u32 = u32::MAX;
+    const WHDR_DONE: u32 = 1;
+
+    /// `WAVEFORMATEX`.
+    #[repr(C)]
+    struct WaveFormat {
+        tag: u16,
+        channels: u16,
+        rate: u32,
+        bytes_per_second: u32,
+        block_align: u16,
+        bits: u16,
+        extra: u16,
+    }
+
+    /// `WAVEHDR`.
+    #[repr(C)]
+    struct WaveHeader {
+        data: *const u8,
+        length: u32,
+        recorded: u32,
+        user: usize,
+        flags: u32,
+        loops: u32,
+        next: *mut WaveHeader,
+        reserved: usize,
+    }
+
+    #[link(name = "winmm")]
+    extern "system" {
+        fn waveOutOpen(out: *mut isize, device: u32, format: *const WaveFormat, callback: usize, instance: usize, flags: u32) -> u32;
+        fn waveOutPrepareHeader(out: isize, header: *mut WaveHeader, size: u32) -> u32;
+        fn waveOutUnprepareHeader(out: isize, header: *mut WaveHeader, size: u32) -> u32;
+        fn waveOutWrite(out: isize, header: *mut WaveHeader, size: u32) -> u32;
+        fn waveOutReset(out: isize) -> u32;
+        fn waveOutClose(out: isize) -> u32;
+    }
+
+    const HEADER_SIZE: u32 = std::mem::size_of::<WaveHeader>() as u32;
+
+    /// Una salida de audio abierta con el sonido ya cargado. La cabecera va en un `Box` porque Windows guarda su dirección.
+    struct Voice {
+        out: isize,
+        header: Box<WaveHeader>,
+        _sound: Arc<Vec<u8>>,
+    }
+
+    impl Voice {
+        fn open(sound: &Arc<Vec<u8>>) -> Option<Voice> {
+            let info = parse_wav(sound).filter(|i| i.format == 1)?;
+            let block_align = info.channels.checked_mul(info.bits / 8)?;
+            let format = WaveFormat {
+                tag: 1,
+                channels: info.channels,
+                rate: info.sample_rate,
+                bytes_per_second: info.sample_rate.checked_mul(u32::from(block_align))?,
+                block_align,
+                bits: info.bits,
+                extra: 0,
+            };
+            let data = sound.get(info.data_start..info.data_start + info.data_len)?;
+            let mut header = Box::new(WaveHeader {
+                data: data.as_ptr(),
+                length: u32::try_from(data.len()).ok()?,
+                recorded: 0,
+                user: 0,
+                flags: 0,
+                loops: 0,
+                next: std::ptr::null_mut(),
+                reserved: 0,
+            });
+            let mut out = 0isize;
+            // SAFETY: las estructuras son válidas; el audio y la cabecera viven en la `Voice` hasta que se cierra.
+            unsafe {
+                if waveOutOpen(&mut out, WAVE_MAPPER, &format, 0, 0, 0) != 0 {
+                    return None;
+                }
+                if waveOutPrepareHeader(out, &mut *header, HEADER_SIZE) != 0 {
+                    waveOutClose(out);
+                    return None;
+                }
+            }
+            Some(Voice { out, header, _sound: sound.clone() })
+        }
+
+        fn finished(&self) -> bool {
+            // SAFETY: Windows cambia `flags` por su cuenta: se lee como volátil.
+            unsafe { std::ptr::read_volatile(&self.header.flags) & WHDR_DONE != 0 }
+        }
+
+        /// Toca desde el principio. false si la salida ya no sirve (por ejemplo se desconectó el dispositivo).
+        fn start(&mut self) -> bool {
+            // SAFETY: la salida está abierta y la cabecera preparada.
+            unsafe {
+                waveOutReset(self.out);
+                waveOutWrite(self.out, &mut *self.header, HEADER_SIZE) == 0
+            }
+        }
+    }
+
+    impl Drop for Voice {
+        fn drop(&mut self) {
+            // SAFETY: después de `waveOutReset` Windows ya no usa la cabecera ni el audio.
+            unsafe {
+                waveOutReset(self.out);
+                waveOutUnprepareHeader(self.out, &mut *self.header, HEADER_SIZE);
+                waveOutClose(self.out);
+            }
+        }
+    }
+
+    /// Las voces abiertas, de la usada hace más tiempo a la más reciente.
+    #[derive(Default)]
+    pub struct Voices(Vec<Voice>);
+
+    impl Voices {
+        pub fn clear(&mut self) {
+            self.0.clear();
+        }
+
+        /// Usa una voz libre; si no hay, abre otra; si ya están todas, reinicia la más vieja. false = no se pudo.
+        pub fn play(&mut self, sound: &Arc<Vec<u8>>) -> bool {
+            let voice = match self.0.iter().position(Voice::finished) {
+                Some(i) => Some(self.0.remove(i)),
+                None if self.0.len() < MAX_VOICES => Voice::open(sound),
+                None => None,
+            };
+            let Some(mut voice) = voice.or_else(|| (!self.0.is_empty()).then(|| self.0.remove(0))) else {
+                return false;
+            };
+            if !voice.start() {
+                self.0.clear();
+                return false;
+            }
+            self.0.push(voice);
+            true
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -255,5 +410,9 @@ mod tests {
         }
         assert!(player.retired.lock().unwrap().len() <= 4);
         player.preview("", 0); // volumen 0: silencioso, pero no falla
+        // Muchos clics seguidos tampoco (con o sin placa de sonido).
+        for _ in 0..30 {
+            player.play();
+        }
     }
 }
