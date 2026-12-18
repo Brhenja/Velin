@@ -208,14 +208,6 @@ impl TextBox {
         let idle = theme.input_text.mix(theme.input_bg, 0.6);
         let lit = if focused { self.lit } else { 0.0 };
         canvas.stroke_rounded_rect(self.rect, theme.corner(4.0), 1.0 + lit, idle.mix(theme.accent, lit));
-        if focused {
-            // Un halo suave hacia adentro que se enciende de a poco (hacia adentro, para no salirse de la zona a redibujar).
-            canvas.stroke_rounded_rect(self.rect.inset(2.0), (theme.corner(4.0) - 2.0).max(0.0), 3.0, theme.accent.with_alpha((70.0 * lit) as u8));
-        }
-        if theme.glow && focused {
-            // Halo hacia adentro, para no salirse de la zona que se redibuja.
-            canvas.stroke_rounded_rect(self.rect.inset(2.0), theme.corner(4.0) - 2.0, 2.0, theme.accent.with_alpha(55));
-        }
 
         let inner = Rect::new(self.rect.x + PAD, self.rect.y + 3.0, self.inner_width(), (self.rect.h - 6.0).max(1.0));
         let font = fonts.plain;

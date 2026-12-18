@@ -100,7 +100,7 @@ pub struct Button {
 
 impl Button {
     pub fn new(rect: Rect, label: &str, style: ButtonStyle) -> Button {
-        Button { rect, label: label.to_string(), icon: None, font_size: 14.0, style, enabled: true, visible: true, hovered: false, pressed: false, fade: None }
+        Button { rect, label: label.to_string(), icon: None, font_size: 12.7, style, enabled: true, visible: true, hovered: false, pressed: false, fade: None }
     }
 
     /// El resaltado al que tiene que llegar.
@@ -171,11 +171,13 @@ impl Button {
                     let label = text.ellipsize(fonts.ui, &self.label, size, scale, (self.rect.right() - 4.0 - text_x).max(1.0));
                     let y = self.rect.y + (self.rect.h - text.line_height(fonts.ui, size, scale)) / 2.0;
                     text.draw(canvas, fonts.ui, &label, text_x, y, size, fg);
+                    text.draw(canvas, fonts.ui, &label, text_x + 0.6, y, size, fg);
                 }
             }
             None => {
                 let label = text.ellipsize(fonts.ui, &self.label, size, scale, self.rect.w - 12.0);
                 text.draw_centered(canvas, fonts.ui, &label, self.rect, size, fg);
+                text.draw_centered(canvas, fonts.ui, &label, Rect::new(self.rect.x + 0.6, self.rect.y, self.rect.w, self.rect.h), size, fg);
             }
         }
         canvas.stroke_rounded_rect(self.rect, radius, 1.0, border);

@@ -123,11 +123,11 @@ impl TitleBar {
         let m = self.minimize_rect();
         let (mx, my) = (m.x + m.w / 2.0, m.y + m.h / 2.0);
         // Del tamaño de los símbolos "–" y "×" de la versión en C# (unos 7 px).
-        canvas.stroke_line(mx - 3.5, my, mx + 3.5, my, 1.2, color);
+        canvas.stroke_line(mx - 3.0, my, mx + 3.0, my, 1.0, color);
         let c = self.close_rect();
         let (cx, cy) = (c.x + c.w / 2.0, c.y + c.h / 2.0);
-        canvas.stroke_line(cx - 3.5, cy - 3.5, cx + 3.5, cy + 3.5, 1.2, color);
-        canvas.stroke_line(cx - 3.5, cy + 3.5, cx + 3.5, cy - 3.5, 1.2, color);
+        canvas.stroke_line(cx - 2.6, cy - 2.6, cx + 2.6, cy + 2.6, 1.0, color);
+        canvas.stroke_line(cx - 2.6, cy + 2.6, cx + 2.6, cy - 2.6, 1.0, color);
     }
 }
 

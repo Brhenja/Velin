@@ -9,14 +9,13 @@ use std::time::{Duration, Instant};
 
 use proto_propio::screen::{Action, MainEvent, MainScreen, MenuAction, Texts, MENU, WINDOW_HEIGHT, WINDOW_WIDTH};
 use proto_propio::accounts_screen::{AccountsEvent, AccountsScreen, ACCOUNTS_SIZE};
-use proto_propio::mod_search_screen::{ModSearchScreen, SearchEvent, SEARCH_SIZE};
-use proto_propio::mods_screen::{ModsEvent, ModsScreen, MODS_SIZE};
-use velin_core::services::mod_installer::{self, Modrinth, UpdateInfo};
+use proto_propio::mods_screen::{ModsEvent, ModsScreen, Source, MODS_SIZE};
+use velin_core::services::mod_installer::{self, CurseForge, Modrinth, UpdateInfo};
 use velin_core::services::mods;
 use proto_propio::dialogs::{DialogEvent, DialogScreen};
 use proto_propio::settings_screen::{SettingsEvent, SettingsScreen, SETTINGS_HEIGHT};
 use velin_core::services::sound::{self, ClickPlayer};
-use velin_core::models::modrinth::ModrinthSearchHit;
+use velin_core::models::content::{ContentProject, ContentSource};
 use velin_core::models::{Account, AppSettings, Instance, ThemeDefinition};
 use velin_core::services::account_manager::{default_after_adding, AccountManager};
 use velin_core::services::cancel::CancelToken;
@@ -187,7 +186,7 @@ enum UserEvent {
     /// Se cerró el diálogo de elegir sonido (`None` = se canceló).
     SoundChosen(Option<String>),
     /// Llegaron los resultados de la búsqueda de mods.
-    ModSearchDone(Result<Vec<ModrinthSearchHit>, String>),
+    ModSearchDone(Result<Vec<ContentProject>, String>),
     /// Un aviso de cómo va la instalación de un mod.
     ModStatus(String),
     /// Terminó la instalación: los títulos de lo que se instaló.
@@ -321,6 +320,52 @@ fn pick_file(_owner: isize, _filter: &str) -> Option<String> {
     None
 }
 
+/// Lo que hace falta para leer los mods de la instancia de la ventana de Mods.
+struct ModsCtx {
+    dir: std::path::PathBuf,
+    paths: velin_core::services::paths::Paths,
+    instance: Instance,
+}
+
+impl ModsCtx {
+    fn rows(&self) -> Vec<velin_core::services::mods::InstalledRow> {
+        mods::installed_rows(&self.dir, &mod_installer::load_index(&self.paths, &self.instance))
+    }
+}
+
+/// La búsqueda de mods en una de las dos fuentes (con internet: va en un hilo aparte).
+fn search_mods(source: Source, query: &str, instance: &Instance, curse_forge_key: &str) -> Result<Vec<ContentProject>, String> {
+    match source {
+        Source::Modrinth => {
+            let loader = mod_installer::loader_name(instance.loader).ok_or("Esta instancia no tiene Fabric, Forge, Quilt ni NeoForge: no admite mods.")?;
+            let sort = if query.is_empty() { "downloads" } else { "relevance" };
+            let found = Modrinth::new().api.search_page(query, "mod", Some(&instance.mc_version), Some(loader), 0, 30, sort, None).map_err(|e| format!("No se pudo buscar: {e}"))?;
+            Ok(found
+                .hits
+                .into_iter()
+                .map(|h| ContentProject { source: ContentSource::Modrinth, id: h.project_id, title: h.title, author: h.author, description: String::new(), downloads: h.downloads })
+                .collect())
+        }
+        Source::CurseForge => {
+            let loader = mod_installer::cf_loader_type(instance.loader).ok_or("Esta instancia no tiene Fabric, Forge, Quilt ni NeoForge: no admite mods.")?;
+            let cf = CurseForge::new(curse_forge_key)?;
+            // 6 = mods, 2 = ordenar por popularidad.
+            let (mods, _) = cf.api.search_page(6, query, Some(&instance.mc_version), loader, 0, 30, 2, 0).map_err(|e| format!("No se pudo buscar: {e}"))?;
+            Ok(mods
+                .into_iter()
+                .map(|m| ContentProject {
+                    source: ContentSource::CurseForge,
+                    id: m.id.to_string(),
+                    title: m.name,
+                    author: m.authors.first().map(|a| a.name.clone()).unwrap_or_default(),
+                    description: m.summary,
+                    downloads: m.download_count as i64,
+                })
+                .collect())
+        }
+    }
+}
+
 fn open_folder(path: &std::path::Path) {
     #[cfg(windows)]
     let _ = std::process::Command::new("explorer").arg(path).spawn();
@@ -425,7 +470,6 @@ enum ChildKind {
     Settings(SettingsScreen),
     Accounts(AccountsScreen),
     Mods(ModsScreen),
-    ModSearch(ModSearchScreen),
     Dialog(DialogScreen),
 }
 
@@ -435,7 +479,6 @@ impl ChildKind {
             ChildKind::Settings(s) => s.animating(),
             ChildKind::Accounts(a) => a.animating(),
             ChildKind::Mods(a) => a.animating(),
-            ChildKind::ModSearch(a) => a.animating(),
             ChildKind::Dialog(d) => d.animating(),
         }
     }
@@ -451,9 +494,6 @@ impl ChildKind {
             ChildKind::Mods(a) => {
                 a.tick(dt);
             }
-            ChildKind::ModSearch(a) => {
-                a.tick(dt);
-            }
             ChildKind::Dialog(d) => {
                 d.tick(dt);
             }
@@ -465,7 +505,6 @@ enum ChildEvent {
     Settings(SettingsEvent),
     Accounts(AccountsEvent),
     Mods(ModsEvent),
-    ModSearch(SearchEvent),
     Dialog(DialogEvent),
 }
 
@@ -480,8 +519,6 @@ enum Pending {
     Settings,
     Accounts,
     Mods,
-    /// Buscar mods para la instancia de ese nombre.
-    ModSearch(String),
     Dialog(DialogScreen),
 }
 
@@ -491,7 +528,6 @@ impl ChildKind {
             ChildKind::Settings(_) => (WINDOW_WIDTH, SETTINGS_HEIGHT),
             ChildKind::Accounts(_) => ACCOUNTS_SIZE,
             ChildKind::Mods(_) => MODS_SIZE,
-            ChildKind::ModSearch(_) => SEARCH_SIZE,
             ChildKind::Dialog(d) => d.size(),
         }
     }
@@ -501,7 +537,6 @@ impl ChildKind {
             ChildKind::Settings(s) => s.has_damage(),
             ChildKind::Accounts(a) => a.has_damage(),
             ChildKind::Mods(a) => a.has_damage(),
-            ChildKind::ModSearch(a) => a.has_damage(),
             ChildKind::Dialog(d) => d.has_damage(),
         }
     }
@@ -511,7 +546,6 @@ impl ChildKind {
             ChildKind::Settings(s) => s.take_damage(),
             ChildKind::Accounts(a) => a.take_damage(),
             ChildKind::Mods(a) => a.take_damage(),
-            ChildKind::ModSearch(a) => a.take_damage(),
             ChildKind::Dialog(d) => d.take_damage(),
         }
     }
@@ -521,7 +555,6 @@ impl ChildKind {
             ChildKind::Settings(s) => s.draw(canvas, text, fonts, region),
             ChildKind::Accounts(a) => a.draw(canvas, text, fonts, region),
             ChildKind::Mods(a) => a.draw(canvas, text, fonts, region),
-            ChildKind::ModSearch(a) => a.draw(canvas, text, fonts, region),
             ChildKind::Dialog(d) => d.draw(canvas, text, fonts, region),
         }
     }
@@ -531,7 +564,6 @@ impl ChildKind {
             ChildKind::Settings(s) => s.mouse_move(ctx, x, y),
             ChildKind::Accounts(a) => a.mouse_move(ctx, x, y),
             ChildKind::Mods(a) => a.mouse_move(ctx, x, y),
-            ChildKind::ModSearch(a) => a.mouse_move(ctx, x, y),
             ChildKind::Dialog(d) => d.mouse_move(ctx, x, y),
         }
     }
@@ -541,7 +573,6 @@ impl ChildKind {
             ChildKind::Settings(s) => s.mouse_leave(ctx),
             ChildKind::Accounts(a) => a.mouse_leave(ctx),
             ChildKind::Mods(a) => a.mouse_leave(ctx),
-            ChildKind::ModSearch(a) => a.mouse_leave(ctx),
             ChildKind::Dialog(d) => d.mouse_leave(ctx),
         }
     }
@@ -551,7 +582,6 @@ impl ChildKind {
             ChildKind::Settings(s) => s.mouse_down(ctx, x, y, mods, now).into_iter().map(ChildEvent::Settings).collect(),
             ChildKind::Accounts(a) => a.mouse_down(ctx, x, y, mods, now).into_iter().map(ChildEvent::Accounts).collect(),
             ChildKind::Mods(a) => a.mouse_down(ctx, x, y, mods, now).into_iter().map(ChildEvent::Mods).collect(),
-            ChildKind::ModSearch(a) => a.mouse_down(ctx, x, y, mods, now).into_iter().map(ChildEvent::ModSearch).collect(),
             ChildKind::Dialog(d) => d.mouse_down(ctx, x, y, mods, now).into_iter().map(ChildEvent::Dialog).collect(),
         }
     }
@@ -561,7 +591,6 @@ impl ChildKind {
             ChildKind::Settings(s) => s.mouse_up(x, y).into_iter().map(ChildEvent::Settings).collect(),
             ChildKind::Accounts(a) => a.mouse_up(x, y).into_iter().map(ChildEvent::Accounts).collect(),
             ChildKind::Mods(a) => a.mouse_up(x, y).into_iter().map(ChildEvent::Mods).collect(),
-            ChildKind::ModSearch(a) => a.mouse_up(x, y).into_iter().map(ChildEvent::ModSearch).collect(),
             ChildKind::Dialog(d) => d.mouse_up(x, y).into_iter().map(ChildEvent::Dialog).collect(),
         }
     }
@@ -571,7 +600,6 @@ impl ChildKind {
             ChildKind::Settings(s) => s.wheel(x, y, lines),
             ChildKind::Accounts(a) => a.wheel(x, y, lines),
             ChildKind::Mods(a) => a.wheel(x, y, lines),
-            ChildKind::ModSearch(a) => a.wheel(x, y, lines),
             ChildKind::Dialog(d) => d.wheel(x, y, lines),
         }
     }
@@ -581,7 +609,6 @@ impl ChildKind {
             ChildKind::Settings(s) => s.key(ctx, key, mods).into_iter().map(ChildEvent::Settings).collect(),
             ChildKind::Accounts(a) => a.key(ctx, key, mods).into_iter().map(ChildEvent::Accounts).collect(),
             ChildKind::Mods(a) => a.key(ctx, key, mods).into_iter().map(ChildEvent::Mods).collect(),
-            ChildKind::ModSearch(a) => a.key(ctx, key, mods).into_iter().map(ChildEvent::ModSearch).collect(),
             ChildKind::Dialog(d) => d.key(ctx, key, mods).into_iter().map(ChildEvent::Dialog).collect(),
         }
     }
@@ -591,7 +618,6 @@ impl ChildKind {
             ChildKind::Settings(s) => s.tick_caret(),
             ChildKind::Accounts(a) => a.tick_caret(),
             ChildKind::Mods(a) => { let _ = a; false },
-            ChildKind::ModSearch(a) => a.tick_caret(),
             ChildKind::Dialog(d) => d.tick_caret(),
         }
     }
@@ -601,7 +627,6 @@ impl ChildKind {
             ChildKind::Settings(s) => s.wants_blink(),
             ChildKind::Accounts(a) => a.wants_blink(),
             ChildKind::Mods(a) => { let _ = a; false },
-            ChildKind::ModSearch(a) => a.wants_blink(),
             ChildKind::Dialog(d) => d.wants_blink(),
         }
     }
@@ -611,7 +636,6 @@ impl ChildKind {
             ChildKind::Settings(s) => s.wants_text_cursor(x, y),
             ChildKind::Accounts(a) => a.wants_text_cursor(x, y),
             ChildKind::Mods(a) => { let _ = (a, x, y); false },
-            ChildKind::ModSearch(a) => a.wants_text_cursor(x, y),
             ChildKind::Dialog(d) => d.wants_text_cursor(x, y),
         }
     }
@@ -980,9 +1004,9 @@ impl App {
                 self.installing = false;
                 let (done, error) = (self.loc.t("mods_updated"), self.loc.t("error_updates"));
                 let deps_text = self.loc.t("mods_updated_deps");
-                if let Some((dir, s)) = self.mods_window() {
+                if let Some((ctx, s)) = self.mods_window() {
                     s.set_busy(false);
-                    s.set_mods(mods::list(&dir), None);
+                    s.set_rows(ctx.rows(), None);
                     match result {
                         Ok(0) => s.set_message(&done),
                         Ok(deps) => s.set_message(&deps_text.replace("{0}", &deps.to_string())),
@@ -993,7 +1017,7 @@ impl App {
                 self.found_updates.clear();
             }
             UserEvent::ModSearchDone(result) => {
-                if let Some(s) = self.search_window() {
+                if let Some((_, s)) = self.mods_window() {
                     s.set_busy(false);
                     match result {
                         Ok(hits) if hits.is_empty() => {
@@ -1009,31 +1033,29 @@ impl App {
                 }
             }
             UserEvent::ModStatus(text) => {
-                if let Some(s) = self.search_window() {
+                if let Some((_, s)) = self.mods_window() {
                     s.set_message(&text);
                 }
             }
             UserEvent::ModInstalled(result) => {
                 self.installing = false;
-                if let Some(s) = self.search_window() {
+                if let Some((ctx, s)) = self.mods_window() {
                     s.set_busy(false);
+                    s.set_rows(ctx.rows(), None);
                     match &result {
                         Ok(done) if done.is_empty() => s.set_message("Ese mod ya estaba instalado."),
                         Ok(done) => s.set_message(&format!("Instalado: {}.", done.join(", "))),
                         Err(e) => s.set_message(e),
                     }
                 }
-                if let Some((dir, s)) = self.mods_window() {
-                    s.set_mods(mods::list(&dir), None);
-                }
             }
             UserEvent::ModChosen(path) => {
                 self.choosing_sound = false;
                 if let Some(path) = path {
-                    if let Some((dir, s)) = self.mods_window() {
-                        match mods::add(&dir, std::path::Path::new(&path)) {
+                    if let Some((ctx, s)) = self.mods_window() {
+                        match mods::add(&ctx.dir, std::path::Path::new(&path)) {
                             Ok(name) => {
-                                s.set_mods(mods::list(&dir), Some(&name));
+                                s.set_rows(ctx.rows(), Some(&name));
                                 s.set_message("");
                             }
                             Err(e) => s.set_message(&e),
@@ -1462,12 +1484,8 @@ impl App {
                 Pending::Mods => {
                     let Some(instance) = self.selected_instance() else { continue };
                     let title = format!("Mods · {}", instance.name);
-                    let list = mods::list(&instance.mods_dir(&self.paths));
-                    (ChildKind::Mods(ModsScreen::new(self.ui_theme.clone(), &self.loc, &instance.name, list)), title)
-                }
-                Pending::ModSearch(name) => {
-                    let screen = ModSearchScreen::new(self.ui_theme.clone(), &self.loc, &name);
-                    (ChildKind::ModSearch(screen), format!("Modrinth · {name}"))
+                    let rows = mods::installed_rows(&instance.mods_dir(&self.paths), &mod_installer::load_index(&self.paths, &instance));
+                    (ChildKind::Mods(ModsScreen::new(self.ui_theme.clone(), &self.loc, &instance.name, rows, &self.app_settings.mods_sort)), title)
                 }
                 Pending::Dialog(d) => (ChildKind::Dialog(d), "Velin".to_string()),
             };
@@ -1814,14 +1832,11 @@ impl App {
     // ───────── Mods ─────────
 
     /// La ventana de Mods abierta y la carpeta de mods que muestra.
-    fn mods_window(&mut self) -> Option<(std::path::PathBuf, &mut ModsScreen)> {
+    fn mods_window(&mut self) -> Option<(ModsCtx, &mut ModsScreen)> {
         let screen = self.children.iter_mut().find_map(|c| if let ChildKind::Mods(s) = &mut c.kind { Some(s) } else { None })?;
-        let dir = self.all_instances.iter().find(|i| i.name == screen.instance)?.mods_dir(&self.paths);
-        Some((dir, screen))
-    }
-
-    fn search_window(&mut self) -> Option<&mut ModSearchScreen> {
-        self.children.iter_mut().find_map(|c| if let ChildKind::ModSearch(s) = &mut c.kind { Some(s) } else { None })
+        let instance = self.all_instances.iter().find(|i| i.name == screen.instance)?.clone();
+        let ctx = ModsCtx { dir: instance.mods_dir(&self.paths), paths: self.paths.clone(), instance };
+        Some((ctx, screen))
     }
 
     fn mods_instance(&self) -> Option<Instance> {
@@ -1829,58 +1844,51 @@ impl App {
         self.all_instances.iter().find(|i| i.name == name).cloned()
     }
 
-    fn handle_search_event(&mut self, id: WindowId, event: SearchEvent) {
-        match event {
-            SearchEvent::DragWindow => self.drag_child(id),
-            SearchEvent::Minimize => self.minimize_all(),
-            SearchEvent::Close => self.close_child(id),
-            SearchEvent::Search(query) => {
-                let Some(instance) = self.search_window().map(|s| s.instance.clone()).and_then(|n| self.all_instances.iter().find(|i| i.name == n).cloned()) else {
-                    return;
-                };
-                let Some(loader) = mod_installer::loader_name(instance.loader) else {
-                    if let Some(s) = self.search_window() {
-                        s.set_message("Esta instancia no tiene Fabric, Forge, Quilt ni NeoForge: no admite mods.");
-                    }
-                    return;
-                };
-                if let Some(s) = self.search_window() {
-                    s.set_busy(true);
-                    s.set_message("Buscando...");
-                }
-                let proxy = Mutex::new(self.proxy.clone());
-                std::thread::spawn(move || {
-                    let api = Modrinth::new().api;
-                    let sort = if query.is_empty() { "downloads" } else { "relevance" };
-                    let result = api.search_page(&query, "mod", Some(&instance.mc_version), Some(loader), 0, 30, sort, None).map(|r| r.hits).map_err(|e| format!("No se pudo buscar: {e}"));
-                    if let Ok(p) = proxy.lock() {
-                        let _ = p.send_event(UserEvent::ModSearchDone(result));
-                    }
-                });
-            }
-            SearchEvent::Install { project_id, title } => {
-                if self.installing {
-                    return;
-                }
-                let Some(instance) = self.search_window().map(|s| s.instance.clone()).and_then(|n| self.all_instances.iter().find(|i| i.name == n).cloned()) else {
-                    return;
-                };
-                self.installing = true;
-                if let Some(s) = self.search_window() {
-                    s.set_busy(true);
-                }
-                let (paths, proxy) = (self.paths.clone(), Mutex::new(self.proxy.clone()));
-                std::thread::spawn(move || {
-                    let send = |event: UserEvent| {
-                        if let Ok(p) = proxy.lock() {
-                            let _ = p.send_event(event);
-                        }
-                    };
-                    let result = mod_installer::install(&Modrinth::new(), &paths, &instance, &project_id, &title, &mut |s| send(UserEvent::ModStatus(s.to_string())));
-                    send(UserEvent::ModInstalled(result));
-                });
-            }
+    /// Busca en Modrinth o CurseForge, en otro hilo, mods para la instancia de la ventana.
+    fn start_mod_search(&mut self, source: Source, query: String) {
+        let Some(instance) = self.mods_instance() else { return };
+        let key = self.app_settings.curse_forge_api_key.clone();
+        if let Some((_, s)) = self.mods_window() {
+            s.set_busy(true);
+            s.set_message("Buscando...");
         }
+        let proxy = Mutex::new(self.proxy.clone());
+        std::thread::spawn(move || {
+            let result = search_mods(source, &query, &instance, &key);
+            if let Ok(p) = proxy.lock() {
+                let _ = p.send_event(UserEvent::ModSearchDone(result));
+            }
+        });
+    }
+
+    /// Instala el mod elegido (con sus dependencias) en otro hilo.
+    fn start_mod_install(&mut self, source: Source, project_id: String, title: String) {
+        let Some(instance) = self.mods_instance() else { return };
+        if self.installing {
+            return;
+        }
+        self.installing = true;
+        if let Some((_, s)) = self.mods_window() {
+            s.set_busy(true);
+        }
+        let (paths, key, proxy) = (self.paths.clone(), self.app_settings.curse_forge_api_key.clone(), Mutex::new(self.proxy.clone()));
+        std::thread::spawn(move || {
+            let send = |event: UserEvent| {
+                if let Ok(p) = proxy.lock() {
+                    let _ = p.send_event(event);
+                }
+            };
+            let mut status = |s: &str| send(UserEvent::ModStatus(s.to_string()));
+            let result = match source {
+                Source::Modrinth => mod_installer::install(&Modrinth::new(), &paths, &instance, &project_id, &title, &mut status),
+                Source::CurseForge => match (CurseForge::new(&key), project_id.parse::<i32>()) {
+                    (Ok(cf), Ok(id)) => mod_installer::install_curseforge(&cf, &paths, &instance, id, &title, &mut status),
+                    (Err(e), _) => Err(e),
+                    (_, Err(_)) => Err("Ese mod no tiene un número válido en CurseForge.".to_string()),
+                },
+            };
+            send(UserEvent::ModInstalled(result));
+        });
     }
 
     /// Un evento de la ventana de Mods que no depende de cuál ventana lo mandó.
@@ -1947,37 +1955,36 @@ impl App {
                     }));
                 });
             }
-            ModsEvent::Browse => {
-                if self.search_window().is_none() {
-                    if let Some(name) = self.mods_instance().map(|i| i.name) {
-                        self.pending.push(Pending::ModSearch(name));
-                    }
-                }
-            }
             ModsEvent::DragWindow => self.drag_child(id),
             ModsEvent::Minimize => self.minimize_all(),
             ModsEvent::Close => self.close_child(id),
             ModsEvent::Toggle(file) => {
                 let busy = self.playing;
-                if let Some((dir, s)) = self.mods_window() {
-                    match mods::toggle(&dir, &file) {
+                if let Some((ctx, s)) = self.mods_window() {
+                    match mods::toggle(&ctx.dir, &file) {
                         Ok(new_name) => {
-                            s.set_mods(mods::list(&dir), Some(&new_name));
+                            s.set_rows(ctx.rows(), Some(new_name.strip_suffix(".disabled").unwrap_or(&new_name)));
                             s.set_message(if busy { "El cambio se nota la próxima vez que abras el juego." } else { "" });
                         }
                         Err(e) => s.set_message(&e),
                     }
                 }
             }
+            ModsEvent::SortChanged(mode) => {
+                self.app_settings.mods_sort = mode;
+                let _ = settings::save(&self.paths, &self.app_settings);
+            }
+            ModsEvent::Search { source, query } => self.start_mod_search(source, query),
+            ModsEvent::Install { source, project_id, title } => self.start_mod_install(source, project_id, title),
             ModsEvent::Delete(file) => {
                 let (instance, paths) = (self.mods_instance(), self.paths.clone());
-                if let Some((dir, s)) = self.mods_window() {
-                    match mods::remove(&dir, &file) {
+                if let Some((ctx, s)) = self.mods_window() {
+                    match mods::remove(&ctx.dir, &file) {
                         Ok(()) => {
                             if let Some(instance) = &instance {
                                 mod_installer::forget(&paths, instance, &file);
                             }
-                            s.set_mods(mods::list(&dir), None);
+                            s.set_rows(ctx.rows(), None);
                             s.set_message("");
                         }
                         Err(e) => s.set_message(&e),
@@ -1985,9 +1992,9 @@ impl App {
                 }
             }
             ModsEvent::OpenFolder => {
-                if let Some((dir, _)) = self.mods_window() {
-                    let _ = std::fs::create_dir_all(&dir);
-                    open_folder(&dir);
+                if let Some((ctx, _)) = self.mods_window() {
+                    let _ = std::fs::create_dir_all(&ctx.dir);
+                    open_folder(&ctx.dir);
                 }
             }
             ModsEvent::Add => {
@@ -2060,7 +2067,6 @@ impl App {
                 ChildEvent::Settings(e) => self.handle_settings_events(id, vec![e]),
                 ChildEvent::Accounts(e) => self.handle_accounts_events(id, vec![e]),
                 ChildEvent::Mods(e) => self.handle_mods_event(id, e),
-                ChildEvent::ModSearch(e) => self.handle_search_event(id, e),
                 ChildEvent::Dialog(e) => self.handle_dialog_events(id, vec![e]),
             }
         }

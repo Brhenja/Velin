@@ -41,6 +41,46 @@ pub fn list(dir: &Path) -> Vec<ModFile> {
     found
 }
 
+/// Un mod de la lista de instalados: el archivo más lo que el índice sabe de él.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstalledRow {
+    pub file_name: String,
+    pub enabled: bool,
+    /// El título del proyecto, o el nombre del archivo si se agregó a mano.
+    pub name: String,
+    /// "modrinth", "curseforge" o vacío si se agregó a mano.
+    pub source: String,
+    pub pinned: bool,
+    /// Segundos desde 1970 de cuando llegó el archivo (para ordenar por reciente).
+    pub date: i64,
+}
+
+fn file_seconds(path: &Path) -> i64 {
+    std::fs::metadata(path)
+        .ok()
+        .and_then(|m| m.created().or_else(|_| m.modified()).ok())
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_secs() as i64)
+}
+
+/// Los mods de la carpeta junto con lo que dice el índice (`mods.json`) de cada uno.
+pub fn installed_rows(dir: &Path, index: &crate::models::modrinth::InstalledModsIndex) -> Vec<InstalledRow> {
+    list(dir)
+        .into_iter()
+        .map(|m| {
+            let known = index.mods.iter().find(|i| i.filename.eq_ignore_ascii_case(m.name()));
+            InstalledRow {
+                date: file_seconds(&dir.join(&m.file_name)),
+                name: known.filter(|k| !k.project_title.is_empty()).map_or_else(|| m.name().to_string(), |k| k.project_title.clone()),
+                source: known.map(|k| k.source.clone()).unwrap_or_default(),
+                pinned: known.map_or(false, |k| k.pinned),
+                enabled: m.enabled,
+                file_name: m.file_name,
+            }
+        })
+        .collect()
+}
+
 /// Activa o desactiva un mod. No pisa otro archivo que ya se llame así.
 pub fn toggle(dir: &Path, file_name: &str) -> Result<String, String> {
     let item = list(dir).into_iter().find(|m| m.file_name == file_name).ok_or("Ese mod ya no está en la carpeta.")?;
@@ -90,6 +130,8 @@ mod tests {
         assert_eq!(list(&dir)[0].name(), "sodio.jar");
         assert!(add(&dir, &source).is_err());
         assert_eq!(toggle(&dir, &off).unwrap(), "sodio.jar");
+        let rows = installed_rows(&dir, &Default::default());
+        assert_eq!((rows.len(), rows[0].name.as_str(), rows[0].source.as_str()), (1, "sodio.jar", ""));
         remove(&dir, "sodio.jar").unwrap();
         assert!(list(&dir).is_empty());
     }

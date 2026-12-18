@@ -4,8 +4,10 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use crate::models::instance::{Instance, ModLoader};
+use crate::models::curseforge::CfFile;
 use crate::models::modrinth::{InstalledMod, InstalledModsIndex, ModrinthFile, ModrinthVersion};
 use crate::services::atomic_file::write_all_text;
+use crate::services::curseforge_api::{CurseForgeApi, CurseForgeError};
 use crate::services::file_downloader::{download, DownloadOptions};
 use crate::services::http::HttpClient;
 use crate::services::modrinth_api::ModrinthApi;
@@ -179,6 +181,132 @@ pub fn install(catalog: &dyn ModCatalog, paths: &Paths, instance: &Instance, pro
     Ok(run.installed)
 }
 
+// ───────── CurseForge ─────────
+
+/// De dónde salen los mods de CurseForge (la API de verdad, o una falsa en las pruebas).
+pub trait CfCatalog {
+    fn files(&self, mod_id: i32, mc_version: &str, loader_type: i32) -> Result<Vec<CfFile>, String>;
+    fn title(&self, mod_id: i32) -> String;
+    /// La dirección de descarga; `None` si el autor no deja bajarlo desde fuera de CurseForge.
+    fn download_url(&self, mod_id: i32, file: &CfFile) -> Option<String>;
+    fn fetch(&self, url: &str, file: &CfFile, dest: &Path) -> Result<(), String>;
+}
+
+pub struct CurseForge {
+    pub api: CurseForgeApi,
+    pub client: HttpClient,
+}
+
+impl CurseForge {
+    /// Con la clave de Ajustes; si falta, explica cómo conseguirla.
+    pub fn new(api_key: &str) -> Result<CurseForge, String> {
+        let client = HttpClient::default();
+        let api = CurseForgeApi::from_key(client.clone(), Some(api_key)).map_err(|CurseForgeError(e)| e)?;
+        Ok(CurseForge { api, client })
+    }
+}
+
+impl CfCatalog for CurseForge {
+    fn files(&self, mod_id: i32, mc_version: &str, loader_type: i32) -> Result<Vec<CfFile>, String> {
+        self.api.get_files(mod_id, Some(mc_version), loader_type).map_err(|e| e.to_string())
+    }
+
+    fn title(&self, mod_id: i32) -> String {
+        self.api.get_mods_by_ids(&[mod_id]).ok().and_then(|m| m.into_iter().next()).map(|m| m.name).unwrap_or_else(|| mod_id.to_string())
+    }
+
+    fn download_url(&self, mod_id: i32, file: &CfFile) -> Option<String> {
+        file.download_url.clone().filter(|u| !u.trim().is_empty()).or_else(|| self.api.get_download_url(mod_id, file.id))
+    }
+
+    fn fetch(&self, url: &str, file: &CfFile, dest: &Path) -> Result<(), String> {
+        // algo 1 = SHA1.
+        let sha1 = file.hashes.iter().find(|h| h.algo == 1).map(|h| h.value.clone()).filter(|h| !h.is_empty());
+        let options = DownloadOptions { expected_sha1: sha1, expected_size: file.file_length.max(0) as u64, ..DownloadOptions::default() };
+        download(&self.client, url, dest, &options, &mut |_, _| {}).map_err(|e| e.to_string())
+    }
+}
+
+/// loaderType de CurseForge: 1 Forge, 4 Fabric, 5 Quilt, 6 NeoForge.
+pub fn cf_loader_type(loader: ModLoader) -> Option<i32> {
+    match loader {
+        ModLoader::Vanilla => None,
+        ModLoader::Forge => Some(1),
+        ModLoader::Fabric => Some(4),
+        ModLoader::Quilt => Some(5),
+        ModLoader::NeoForge => Some(6),
+    }
+}
+
+const CF_REQUIRED: i32 = 3;
+
+/// El archivo más nuevo de las versiones estables (si no hay, el más nuevo de cualquiera).
+fn best_cf_file(mut files: Vec<CfFile>) -> Option<CfFile> {
+    files.retain(|f| f.file_name.to_ascii_lowercase().ends_with(".jar"));
+    files.sort_by(|a, b| b.file_date.cmp(&a.file_date));
+    let stable = files.iter().position(|f| f.release_type == 1);
+    files.into_iter().nth(stable.unwrap_or(0))
+}
+
+struct CfRun<'a> {
+    catalog: &'a dyn CfCatalog,
+    mods_dir: std::path::PathBuf,
+    mc_version: String,
+    loader_type: i32,
+    index: InstalledModsIndex,
+    visited: HashSet<i32>,
+    installed: Vec<String>,
+    status: &'a mut dyn FnMut(&str),
+}
+
+impl CfRun<'_> {
+    fn install(&mut self, mod_id: i32, title: &str, depth: u32) -> Result<(), String> {
+        let key = mod_id.to_string();
+        let present = self.index.mods.iter().any(|m| (m.source == "curseforge" && m.project_id == key) || (!title.is_empty() && normalize(&m.project_title) == normalize(title)));
+        if depth > MAX_DEPTH || !self.visited.insert(mod_id) || present {
+            return Ok(());
+        }
+        (self.status)(&format!("Buscando {title}..."));
+        let files = self.catalog.files(mod_id, &self.mc_version, self.loader_type)?;
+        let file = best_cf_file(files).ok_or_else(|| format!("{title} no tiene una versión para Minecraft {} con ese loader.", self.mc_version))?;
+        let dest = self.mods_dir.join(&file.file_name);
+        let disabled = self.mods_dir.join(format!("{}.disabled", file.file_name));
+        if !dest.exists() && !disabled.exists() {
+            let url = self.catalog.download_url(mod_id, &file).ok_or_else(|| format!("El autor de {title} no permite bajarlo desde fuera de CurseForge: instalalo desde su página."))?;
+            (self.status)(&format!("Descargando {title}..."));
+            self.catalog.fetch(&url, &file, &dest).map_err(|e| format!("No se pudo bajar {title}: {e}"))?;
+        }
+        self.index.mods.push(InstalledMod {
+            source: "curseforge".into(),
+            project_id: key,
+            project_title: title.to_string(),
+            version_id: file.id.to_string(),
+            filename: file.file_name.clone(),
+            sha1: file.hashes.iter().find(|h| h.algo == 1).map(|h| h.value.clone()).unwrap_or_default(),
+            ..InstalledMod::default()
+        });
+        self.installed.push(title.to_string());
+        for dep in file.dependencies.iter().filter(|d| d.relation_type == CF_REQUIRED) {
+            let dep_title = self.catalog.title(dep.mod_id);
+            self.install(dep.mod_id, &dep_title, depth + 1)?;
+        }
+        Ok(())
+    }
+}
+
+/// Instala un mod de CurseForge y sus dependencias obligatorias que falten.
+pub fn install_curseforge(catalog: &dyn CfCatalog, paths: &Paths, instance: &Instance, mod_id: i32, title: &str, status: &mut dyn FnMut(&str)) -> Result<Vec<String>, String> {
+    let loader_type = cf_loader_type(instance.loader).ok_or("Esta instancia no tiene Fabric, Forge, Quilt ni NeoForge: no admite mods.")?;
+    let mods_dir = instance.mods_dir(paths);
+    std::fs::create_dir_all(&mods_dir).map_err(|e| format!("No se pudo crear la carpeta de mods: {e}"))?;
+    let mut run = CfRun { catalog, mods_dir, mc_version: instance.mc_version.clone(), loader_type, index: load_index(paths, instance), visited: HashSet::new(), installed: Vec::new(), status };
+    let result = run.install(mod_id, title, 0);
+    let saved = save_index(paths, instance, &run.index);
+    result?;
+    saved?;
+    Ok(run.installed)
+}
+
 /// Un mod instalado que tiene una versión más nueva.
 #[derive(Debug, Clone)]
 pub struct UpdateInfo {
@@ -301,6 +429,31 @@ mod tests {
         }
     }
 
+    struct FakeCf {
+        fetched: RefCell<Vec<String>>,
+    }
+
+    impl CfCatalog for FakeCf {
+        fn files(&self, mod_id: i32, _: &str, _: i32) -> Result<Vec<CfFile>, String> {
+            let file = |id: i32, name: &str, deps: Vec<crate::models::curseforge::CfDependency>| CfFile { id, file_name: name.into(), release_type: 1, file_date: "2024-01-01".into(), download_url: Some("u".into()), dependencies: deps, ..CfFile::default() };
+            Ok(match mod_id {
+                10 => vec![file(1, "lithium.jar", vec![crate::models::curseforge::CfDependency { mod_id: 20, relation_type: 3 }, crate::models::curseforge::CfDependency { mod_id: 30, relation_type: 2 }])],
+                20 => vec![file(2, "dep.jar", vec![])],
+                _ => vec![],
+            })
+        }
+        fn title(&self, mod_id: i32) -> String {
+            if mod_id == 20 { "Dep".into() } else { mod_id.to_string() }
+        }
+        fn download_url(&self, _: i32, file: &CfFile) -> Option<String> {
+            file.download_url.clone()
+        }
+        fn fetch(&self, _: &str, file: &CfFile, dest: &Path) -> Result<(), String> {
+            self.fetched.borrow_mut().push(file.file_name.clone());
+            std::fs::write(dest, b"jar").map_err(|e| e.to_string())
+        }
+    }
+
     #[test]
     fn instala_con_dependencias_obligatorias_y_no_repite() {
         let paths = Paths::new(temp_dir("instalador"));
@@ -332,6 +485,14 @@ mod tests {
         index.mods[0].version_id = "viejo".into();
         save_index(&paths, &instance, &index).unwrap();
         assert!(check_updates(&fake, &paths, &instance, &mut |_| {}).unwrap().is_empty());
+        // CurseForge: instala con su dependencia y no repite.
+        let cf = FakeCf { fetched: RefCell::new(Vec::new()) };
+        let instance_cf = Instance { name: "cf".into(), ..instance.clone() };
+        let done = install_curseforge(&cf, &paths, &instance_cf, 10, "Lithium", &mut |_| {}).unwrap();
+        assert_eq!(done, vec!["Lithium", "Dep"]);
+        assert_eq!(load_index(&paths, &instance_cf).mods[0].source, "curseforge");
+        assert!(install_curseforge(&cf, &paths, &instance_cf, 10, "Lithium", &mut |_| {}).unwrap().is_empty());
+        assert_eq!(*cf.fetched.borrow(), vec!["lithium.jar", "dep.jar"]);
         // Sin versión compatible, se explica.
         assert!(install(&fake, &paths, &instance, "nada", "Nada", &mut |_| {}).unwrap_err().contains("no tiene una versión"));
         // Sin loader no se instala.
