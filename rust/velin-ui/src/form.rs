@@ -91,6 +91,16 @@ impl Form {
     }
 
     /// Un texto con todas sus opciones: tamaño, "negrita" (título) y ajuste de línea.
+    /// Saca un control (por ejemplo, un botón que ya no hace falta).
+    pub fn remove(&mut self, id: &str) {
+        if let Some(i) = self.controls.iter().position(|(name, _)| name == id) {
+            self.controls.remove(i);
+            self.focus = None;
+            self.pressed_button = None;
+            self.dragging_text = None;
+        }
+    }
+
     /// Saca todos los textos (para cambiar un aviso).
     pub fn labels_clear(&mut self) {
         self.labels.clear();

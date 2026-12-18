@@ -72,6 +72,9 @@ pub struct ModsScreen {
     /// Los identificadores de las categorías del desplegable (la primera, vacía, es "todas").
     category_ids: Vec<String>,
     all_categories: String,
+    any_version: String,
+    /// Las versiones de Minecraft del filtro (sin la opción "cualquiera").
+    mc_versions: Vec<String>,
     pager_template: String,
     message: String,
     sort_mode: String,
@@ -121,9 +124,7 @@ impl ModsScreen {
         let relevance: Vec<String> = ["filter_sort_relevance", "filter_sort_downloads", "filter_sort_newest", "filter_sort_updated"].iter().map(|k| loc.t(k)).collect();
         form.add(ID_FSORT, Control::Drop(Dropdown::new(r(12.0, 46.0, 98.0, 24.0), relevance, 1)));
         form.add(ID_FCAT, Control::Drop(Dropdown::new(r(114.0, 46.0, 118.0, 24.0), vec![loc.t("filter_all_categories")], 0)));
-        let mut version = TextBox::new(r(236.0, 46.0, 66.0, 24.0), "");
-        version.placeholder = loc.t("filter_any_version");
-        form.add(ID_FVER, Control::Text(version));
+        form.add(ID_FVER, Control::Drop(Dropdown::new(r(236.0, 46.0, 66.0, 24.0), vec![loc.t("filter_any_version")], 0)));
         let mut loaders = vec![loc.t("filter_any_loader")];
         loaders.extend(["Fabric", "Forge", "Quilt", "NeoForge"].iter().map(|l| l.to_string()));
         form.add(ID_FLOADER, Control::Drop(Dropdown::new(r(306.0, 46.0, 116.0, 24.0), loaders, 0)));
@@ -162,6 +163,8 @@ impl ModsScreen {
             total_pages: 1,
             category_ids: vec![String::new()],
             all_categories: loc.t("filter_all_categories"),
+            any_version: loc.t("filter_any_version"),
+            mc_versions: Vec::new(),
             pager_template: loc.t("pager_label"),
             message: String::new(),
             sort_mode: sort_mode.to_string(),
@@ -198,15 +201,41 @@ impl ModsScreen {
             query: self.query(),
             sort: self.form.selected(ID_FSORT).unwrap_or(0),
             category,
-            mc_version: self.form.text_of(ID_FVER).unwrap_or_default().trim().to_string(),
+            mc_version: self.selected_mc_version(),
             loader: self.form.selected(ID_FLOADER).unwrap_or(0),
             page,
         }
     }
 
+    /// La versión de Minecraft elegida en el filtro ("" = cualquiera).
+    fn selected_mc_version(&self) -> String {
+        match self.form.selected(ID_FVER) {
+            Some(i) if i > 0 => self.mc_versions.get(i - 1).cloned().unwrap_or_default(),
+            _ => String::new(),
+        }
+    }
+
+    /// Las versiones de Minecraft del desplegable (las de la instancia, o todas las que llegaron). Se queda la que estaba elegida.
+    pub fn set_mc_versions(&mut self, versions: Vec<String>, selected: &str) {
+        let mut list = versions;
+        if !selected.is_empty() && !list.iter().any(|v| v == selected) {
+            list.insert(0, selected.to_string());
+        }
+        let position = list.iter().position(|v| v == selected).map_or(0, |i| i + 1);
+        let mut items = vec![self.any_version.clone()];
+        items.extend(list.iter().cloned());
+        self.mc_versions = list;
+        if let Some(d) = self.form.dropdown_mut(ID_FVER) {
+            d.items = items;
+            d.selected = position;
+        }
+        self.form.mark(window_rect());
+    }
+
     /// Cambia el filtro inicial (la versión y el loader de la instancia).
     pub fn set_initial_filters(&mut self, request: &SearchRequest) {
-        self.form.set_text(ID_FVER, &request.mc_version);
+        let current = self.mc_versions.clone();
+        self.set_mc_versions(current, &request.mc_version);
         if let Some(d) = self.form.dropdown_mut(ID_FLOADER) {
             d.selected = request.loader.min(d.items.len() - 1);
         }
@@ -394,7 +423,7 @@ impl ModsScreen {
                         out.push(ModsEvent::Search(self.request(0)));
                     }
                 }
-                FormEvent::Changed(id) if [ID_FSORT, ID_FCAT, ID_FLOADER].contains(&id.as_str()) => {
+                FormEvent::Changed(id) if [ID_FSORT, ID_FCAT, ID_FVER, ID_FLOADER].contains(&id.as_str()) => {
                     if !self.busy {
                         out.push(ModsEvent::Search(self.request(0)));
                     }
@@ -491,6 +520,10 @@ impl ModsScreen {
     }
 
     pub fn wheel(&mut self, x: f32, y: f32, lines: f32) -> bool {
+        // Un desplegable abierto se lleva la rueda antes que las listas de atrás.
+        if self.form.has_open_list() {
+            return self.form.wheel(x, y, lines);
+        }
         for list in [&mut self.results, &mut self.installed] {
             if list.rect.contains(x, y) && list.wheel(lines) {
                 let zone = list.rect.inset(-2.0);
@@ -504,7 +537,7 @@ impl ModsScreen {
     pub fn key(&mut self, ctx: &mut TextCtx, key: &Key, mods: Modifiers) -> Vec<ModsEvent> {
         match key {
             Key::Escape if !self.form.has_open_list() => return vec![ModsEvent::Close],
-            Key::Enter if !self.busy && [Some(ID_QUERY), Some(ID_FVER)].contains(&self.form.focus_id()) => return vec![ModsEvent::Search(self.request(0))],
+            Key::Enter if !self.busy && self.form.focus_id() == Some(ID_QUERY) => return vec![ModsEvent::Search(self.request(0))],
             _ => {}
         }
         let events = self.form.key(ctx, key, mods);
