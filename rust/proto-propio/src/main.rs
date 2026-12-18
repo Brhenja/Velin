@@ -11,7 +11,7 @@ use proto_propio::screen::{Action, MainEvent, MainScreen, MenuAction, Texts, MEN
 use proto_propio::accounts_screen::{AccountsEvent, AccountsScreen, ACCOUNTS_SIZE};
 use proto_propio::mod_search_screen::{ModSearchScreen, SearchEvent, SEARCH_SIZE};
 use proto_propio::mods_screen::{ModsEvent, ModsScreen, MODS_SIZE};
-use velin_core::services::mod_installer::{self, Modrinth};
+use velin_core::services::mod_installer::{self, Modrinth, UpdateInfo};
 use velin_core::services::mods;
 use proto_propio::dialogs::{DialogEvent, DialogScreen};
 use proto_propio::settings_screen::{SettingsEvent, SettingsScreen, SETTINGS_HEIGHT};
@@ -192,6 +192,14 @@ enum UserEvent {
     ModStatus(String),
     /// Terminó la instalación: los títulos de lo que se instaló.
     ModInstalled(Result<Vec<String>, String>),
+    /// Un aviso de cómo va la revisión o la actualización de los mods de la ventana de Mods.
+    ModsStatus(String),
+    /// Terminó de revisar: las actualizaciones que hay.
+    ModUpdatesFound(Result<Vec<UpdateInfo>, String>),
+    /// Terminó de actualizar (cuántas dependencias nuevas se instalaron, o el error).
+    ModUpdatesApplied(Result<usize, String>),
+    /// Abrir la ventana de Mods y revisar de una vez.
+    StartUpdateCheck,
     /// Se cerró el diálogo de agregar un mod.
     ModChosen(Option<String>),
 }
@@ -687,6 +695,8 @@ struct App {
     frame: Option<(Instant, Instant)>,
     /// Se está instalando un mod en otro hilo.
     installing: bool,
+    /// Las actualizaciones de mods que se encontraron y todavía no se instalaron.
+    found_updates: Vec<UpdateInfo>,
 }
 
 impl App {
@@ -741,6 +751,7 @@ impl App {
             choosing_sound: false,
             frame: None,
             installing: false,
+            found_updates: Vec::new(),
         };
         let group = app.app_settings.group_filter.clone();
         app.reload_instances(None, Some(group));
@@ -935,6 +946,51 @@ impl App {
                         }
                     }
                 }
+            }
+            UserEvent::StartUpdateCheck => self.handle_mods_event_any(ModsEvent::CheckUpdates),
+            UserEvent::ModsStatus(text) => {
+                if let Some((_, s)) = self.mods_window() {
+                    s.set_message(&text);
+                }
+            }
+            UserEvent::ModUpdatesFound(result) => {
+                self.installing = false;
+                let (all_ok, updated) = (self.loc.t("all_mods_updated"), self.loc.t("updates_available"));
+                let error = self.loc.t("error_updates");
+                match result {
+                    Ok(list) => {
+                        let message = if list.is_empty() { all_ok } else { format!("{updated} {}", list.iter().map(|u| u.title.as_str()).collect::<Vec<_>>().join(", ")) };
+                        let count = list.len();
+                        self.found_updates = list;
+                        if let Some((_, s)) = self.mods_window() {
+                            s.set_busy(false);
+                            s.set_updates(count);
+                            s.set_message(&message);
+                        }
+                    }
+                    Err(e) => {
+                        if let Some((_, s)) = self.mods_window() {
+                            s.set_busy(false);
+                            s.set_message(&format!("{error} {e}"));
+                        }
+                    }
+                }
+            }
+            UserEvent::ModUpdatesApplied(result) => {
+                self.installing = false;
+                let (done, error) = (self.loc.t("mods_updated"), self.loc.t("error_updates"));
+                let deps_text = self.loc.t("mods_updated_deps");
+                if let Some((dir, s)) = self.mods_window() {
+                    s.set_busy(false);
+                    s.set_mods(mods::list(&dir), None);
+                    match result {
+                        Ok(0) => s.set_message(&done),
+                        Ok(deps) => s.set_message(&deps_text.replace("{0}", &deps.to_string())),
+                        Err(e) => s.set_message(&format!("{error} {e}")),
+                    }
+                    s.set_updates(0);
+                }
+                self.found_updates.clear();
             }
             UserEvent::ModSearchDone(result) => {
                 if let Some(s) = self.search_window() {
@@ -1258,6 +1314,12 @@ impl App {
                 } else {
                     self.screen.set_status("Esta instancia todavía no tiene log: se crea al jugar.");
                 }
+            }
+            MenuAction::CheckModUpdates => {
+                if !self.pending.iter().any(|p| matches!(p, Pending::Mods)) && !self.children.iter().any(|c| matches!(c.kind, ChildKind::Mods(_))) {
+                    self.pending.push(Pending::Mods);
+                }
+                let _ = self.proxy.send_event(UserEvent::StartUpdateCheck);
             }
             MenuAction::Rename => self.ask_instance_text("rename", "ctx_rename", &instance.name, &instance.name),
             MenuAction::Duplicate => self.ask_instance_text("duplicate", "ctx_duplicate", &instance.name, &format!("{} (2)", instance.name)),
@@ -1821,8 +1883,70 @@ impl App {
         }
     }
 
+    /// Un evento de la ventana de Mods que no depende de cuál ventana lo mandó.
+    fn handle_mods_event_any(&mut self, event: ModsEvent) {
+        if let Some(id) = self.children.iter().find(|c| matches!(c.kind, ChildKind::Mods(_))).map(|c| c.win.window.id()) {
+            self.handle_mods_event(id, event);
+        } else if self.pending.iter().any(|p| matches!(p, Pending::Mods)) {
+            // La ventana todavía no se creó (se crea al terminar esta tanda de eventos): se vuelve a pedir.
+            let _ = self.proxy.send_event(UserEvent::StartUpdateCheck);
+        }
+    }
+
     fn handle_mods_event(&mut self, id: WindowId, event: ModsEvent) {
         match event {
+            ModsEvent::CheckUpdates => {
+                let Some(instance) = self.mods_instance() else { return };
+                if self.installing {
+                    return;
+                }
+                self.installing = true;
+                let checking = self.loc.t("status_checking_updates");
+                if let Some((_, s)) = self.mods_window() {
+                    s.set_busy(true);
+                    s.set_message(&checking);
+                }
+                let (paths, proxy) = (self.paths.clone(), Mutex::new(self.proxy.clone()));
+                std::thread::spawn(move || {
+                    let send = |event: UserEvent| {
+                        if let Ok(p) = proxy.lock() {
+                            let _ = p.send_event(event);
+                        }
+                    };
+                    let result = mod_installer::check_updates(&Modrinth::new(), &paths, &instance, &mut |s| send(UserEvent::ModsStatus(s.to_string())));
+                    send(UserEvent::ModUpdatesFound(result));
+                });
+            }
+            ModsEvent::ApplyUpdates => {
+                let Some(instance) = self.mods_instance() else { return };
+                if self.installing || self.found_updates.is_empty() {
+                    return;
+                }
+                self.installing = true;
+                if let Some((_, s)) = self.mods_window() {
+                    s.set_busy(true);
+                }
+                let (paths, updates, proxy) = (self.paths.clone(), std::mem::take(&mut self.found_updates), Mutex::new(self.proxy.clone()));
+                std::thread::spawn(move || {
+                    let send = |event: UserEvent| {
+                        if let Ok(p) = proxy.lock() {
+                            let _ = p.send_event(event);
+                        }
+                    };
+                    let catalog = Modrinth::new();
+                    let (mut extra, mut failure) = (0, None);
+                    for update in &updates {
+                        match mod_installer::apply_update(&catalog, &paths, &instance, update, &mut |s| send(UserEvent::ModsStatus(s.to_string()))) {
+                            Ok(done) => extra += done.len().saturating_sub(1),
+                            Err(e) => failure = Some(format!("{}: {e}", update.title)),
+                        }
+                    }
+                    send(UserEvent::ModUpdatesApplied(match failure {
+                        Some(e) => Err(e),
+                        None => Ok(extra),
+                    }));
+                });
+            }
             ModsEvent::Browse => {
                 if self.search_window().is_none() {
                     if let Some(name) = self.mods_instance().map(|i| i.name) {

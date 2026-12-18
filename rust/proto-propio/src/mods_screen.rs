@@ -8,7 +8,7 @@ use velin_ui::{
     Button, ButtonStyle, Canvas, Control, Form, FormEvent, Key, ListView, Modifiers, Rect, RgbaImage, TextCtx, TextEngine, TitleBar, TitleHit, UiFonts, UiTheme,
 };
 
-pub const MODS_SIZE: (f32, f32) = (480.0, 430.0 + TOP);
+pub const MODS_SIZE: (f32, f32) = (480.0, 470.0 + TOP);
 
 const ID_TOGGLE: &str = "toggle";
 const ID_DELETE: &str = "delete";
@@ -16,6 +16,7 @@ const ID_ADD: &str = "add";
 const ID_FOLDER: &str = "folder";
 const ID_CLOSE: &str = "close";
 const ID_BROWSE: &str = "browse";
+const ID_UPDATES: &str = "updates";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ModsEvent {
@@ -28,6 +29,10 @@ pub enum ModsEvent {
     OpenFolder,
     /// Abrir la búsqueda en Modrinth.
     Browse,
+    /// Mirar si hay versiones nuevas de los mods.
+    CheckUpdates,
+    /// Instalar las versiones nuevas que se encontraron.
+    ApplyUpdates,
 }
 
 pub struct ModsScreen {
@@ -41,6 +46,11 @@ pub struct ModsScreen {
     delete_label: String,
     /// El primer clic en Eliminar pregunta; el segundo borra.
     confirming: bool,
+    /// Cuántas actualizaciones se encontraron (0 = todavía no se buscó o no hay).
+    updates: usize,
+    check_label: String,
+    apply_label: String,
+    busy: bool,
 }
 
 fn r(x: f32, y: f32, w: f32, h: f32) -> Rect {
@@ -52,7 +62,7 @@ fn window_rect() -> Rect {
 }
 
 fn message_area() -> Rect {
-    r(12.0, 396.0, 330.0, 30.0)
+    r(12.0, 430.0, 336.0, 34.0)
 }
 
 impl ModsScreen {
@@ -66,7 +76,8 @@ impl ModsScreen {
         form.add(ID_ADD, button(r(294.0, 316.0, 174.0, 32.0), &loc.t("btn_add_file")));
         form.add(ID_FOLDER, button(r(12.0, 354.0, 222.0, 32.0), &loc.t("btn_open_folder")));
         form.add(ID_BROWSE, button(r(240.0, 354.0, 228.0, 32.0), "Modrinth..."));
-        form.add(ID_CLOSE, button(r(358.0, 392.0, 110.0, 30.0), &loc.t("btn_close")));
+        form.add(ID_UPDATES, button(r(12.0, 392.0, 300.0, 32.0), &loc.t("btn_check_updates")));
+        form.add(ID_CLOSE, button(r(358.0, 432.0, 110.0, 30.0), &loc.t("btn_close")));
         let title = format!("Mods · {instance}");
         let mut screen = ModsScreen {
             form,
@@ -77,6 +88,10 @@ impl ModsScreen {
             off_mark: loc.t("mod_off"),
             delete_label,
             confirming: false,
+            updates: 0,
+            check_label: loc.t("btn_check_updates"),
+            apply_label: loc.t("update_now_q"),
+            busy: false,
         };
         screen.set_mods(mods, None);
         screen
@@ -111,6 +126,25 @@ impl ModsScreen {
         let label = self.delete_label.clone();
         if let Some(b) = self.form.button_mut(ID_DELETE) {
             b.label = label;
+        }
+        self.form.mark(window_rect());
+    }
+
+    /// Después de buscar: con novedades el botón pasa a instalarlas.
+    pub fn set_updates(&mut self, count: usize) {
+        self.updates = count;
+        let label = if count > 0 { self.apply_label.clone() } else { self.check_label.clone() };
+        if let Some(b) = self.form.button_mut(ID_UPDATES) {
+            b.label = label;
+        }
+        self.form.mark(window_rect());
+    }
+
+    /// Mientras busca o instala, el botón de actualizaciones queda apagado.
+    pub fn set_busy(&mut self, busy: bool) {
+        self.busy = busy;
+        if let Some(b) = self.form.button_mut(ID_UPDATES) {
+            b.enabled = !busy;
         }
         self.form.mark(window_rect());
     }
@@ -170,6 +204,7 @@ impl ModsScreen {
                 (ID_ADD, _) => out.push(ModsEvent::Add),
                 (ID_FOLDER, _) => out.push(ModsEvent::OpenFolder),
                 (ID_BROWSE, _) => out.push(ModsEvent::Browse),
+                (ID_UPDATES, _) => out.push(if self.updates > 0 { ModsEvent::ApplyUpdates } else { ModsEvent::CheckUpdates }),
                 (ID_CLOSE, _) => out.push(ModsEvent::Close),
                 _ => {}
             }

@@ -144,6 +144,11 @@ impl Run<'_> {
             ..InstalledMod::default()
         });
         self.installed.push(title.to_string());
+        self.install_dependencies(&version, depth)
+    }
+
+    /// Instala las dependencias obligatorias de esa versión que todavía no estén.
+    fn install_dependencies(&mut self, version: &ModrinthVersion, depth: u32) -> Result<(), String> {
         for dep in version.dependencies.iter().filter(|d| d.dependency_type == "required") {
             let dep_project = match (&dep.project_id, &dep.version_id) {
                 (Some(p), _) => p.clone(),
@@ -174,6 +179,80 @@ pub fn install(catalog: &dyn ModCatalog, paths: &Paths, instance: &Instance, pro
     Ok(run.installed)
 }
 
+/// Un mod instalado que tiene una versión más nueva.
+#[derive(Debug, Clone)]
+pub struct UpdateInfo {
+    pub project_id: String,
+    pub title: String,
+    pub old_filename: String,
+    pub version: ModrinthVersion,
+}
+
+fn pick_jar(version: &ModrinthVersion) -> Option<&ModrinthFile> {
+    version
+        .files
+        .iter()
+        .find(|f| f.primary && f.filename.to_ascii_lowercase().ends_with(".jar"))
+        .or_else(|| version.files.iter().find(|f| f.filename.to_ascii_lowercase().ends_with(".jar")))
+}
+
+/// Mira cada mod de Modrinth del índice (menos los fijados) y devuelve los que tienen una versión nueva.
+pub fn check_updates(catalog: &dyn ModCatalog, paths: &Paths, instance: &Instance, status: &mut dyn FnMut(&str)) -> Result<Vec<UpdateInfo>, String> {
+    let loader = loader_name(instance.loader).ok_or("Esta instancia no tiene Fabric, Forge, Quilt ni NeoForge: no admite mods.")?;
+    let index = load_index(paths, instance);
+    let candidates: Vec<&InstalledMod> = index.mods.iter().filter(|m| m.source == "modrinth" && !m.pinned && !m.project_id.is_empty()).collect();
+    let (mut found, mut failed, mut last_error) = (Vec::new(), 0, String::new());
+    for m in &candidates {
+        status(&format!("Revisando {}...", m.project_title));
+        match catalog.versions(&m.project_id, &instance.mc_version, loader) {
+            Ok(versions) => {
+                if let Some(latest) = versions.into_iter().next().filter(|v| v.id != m.version_id && pick_jar(v).is_some()) {
+                    found.push(UpdateInfo { project_id: m.project_id.clone(), title: m.project_title.clone(), old_filename: m.filename.clone(), version: latest });
+                }
+            }
+            Err(e) => {
+                failed += 1;
+                last_error = e;
+            }
+        }
+    }
+    if !candidates.is_empty() && failed == candidates.len() {
+        return Err(format!("No se pudo revisar: {last_error}"));
+    }
+    Ok(found)
+}
+
+/// Pasa un mod a su versión nueva: baja el archivo, borra el viejo (si estaba desactivado, el nuevo también queda así) y anota el cambio.
+/// Devuelve los títulos de lo que se tocó (el mod y las dependencias nuevas que pidiera).
+pub fn apply_update(catalog: &dyn ModCatalog, paths: &Paths, instance: &Instance, update: &UpdateInfo, status: &mut dyn FnMut(&str)) -> Result<Vec<String>, String> {
+    let loader = loader_name(instance.loader).ok_or("Esta instancia no admite mods.")?;
+    let mods_dir = instance.mods_dir(paths);
+    let file = pick_jar(&update.version).ok_or_else(|| format!("{} no trae un archivo .jar.", update.title))?;
+    let old = mods_dir.join(&update.old_filename);
+    let old_disabled = mods_dir.join(format!("{}.disabled", update.old_filename));
+    let was_disabled = !old.exists() && old_disabled.exists();
+    let new_name = if was_disabled { format!("{}.disabled", file.filename) } else { file.filename.clone() };
+    status(&format!("Actualizando {}...", update.title));
+    catalog.fetch(file, &mods_dir.join(&new_name)).map_err(|e| format!("No se pudo bajar {}: {e}", update.title))?;
+    for stale in [&old, &old_disabled] {
+        if stale.exists() && stale.file_name().map(|n| n.to_string_lossy() != new_name).unwrap_or(true) {
+            let _ = std::fs::remove_file(stale);
+        }
+    }
+    let mut run = Run { catalog, mods_dir, mc_version: instance.mc_version.clone(), loader, index: load_index(paths, instance), visited: HashSet::new(), installed: vec![update.title.clone()], status };
+    run.visited.insert(update.project_id.clone());
+    if let Some(entry) = run.index.mods.iter_mut().find(|m| m.project_id == update.project_id && m.source == "modrinth") {
+        entry.version_id = update.version.id.clone();
+        entry.filename = file.filename.clone();
+        entry.sha1 = file.hashes.as_ref().map(|h| h.sha1.clone()).unwrap_or_default();
+    }
+    let result = run.install_dependencies(&update.version, 0);
+    let saved = save_index(paths, instance, &run.index);
+    result?;
+    saved?;
+    Ok(run.installed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -183,6 +262,8 @@ mod tests {
 
     struct Fake {
         fetched: RefCell<Vec<String>>,
+        /// Si no está vacío, la versión más nueva de Sodium.
+        newer: RefCell<String>,
     }
 
     fn version(id: &str, project: &str, deps: Vec<ModrinthDependency>) -> ModrinthVersion {
@@ -198,6 +279,11 @@ mod tests {
     impl ModCatalog for Fake {
         fn versions(&self, project: &str, _: &str, _: &str) -> Result<Vec<ModrinthVersion>, String> {
             match project {
+                "sodium" if !self.newer.borrow().is_empty() => {
+                    let mut v = version(&self.newer.borrow(), "sodium", vec![]);
+                    v.files[0].filename = "sodium-2.jar".into();
+                    Ok(vec![v])
+                }
                 "sodium" => Ok(vec![version("v1", "sodium", vec![ModrinthDependency { project_id: Some("fabric-api".into()), version_id: None, dependency_type: "required".into() }, ModrinthDependency { project_id: Some("extra".into()), version_id: None, dependency_type: "optional".into() }])]),
                 "fabric-api" => Ok(vec![version("v2", "fabric-api", vec![])]),
                 _ => Ok(vec![]),
@@ -219,7 +305,7 @@ mod tests {
     fn instala_con_dependencias_obligatorias_y_no_repite() {
         let paths = Paths::new(temp_dir("instalador"));
         let instance = Instance { name: "i".into(), mc_version: "1.21".into(), loader: ModLoader::Fabric, ..Instance::default() };
-        let fake = Fake { fetched: RefCell::new(Vec::new()) };
+        let fake = Fake { fetched: RefCell::new(Vec::new()), newer: RefCell::new(String::new()) };
         let done = install(&fake, &paths, &instance, "sodium", "Sodium", &mut |_| {}).unwrap();
         assert_eq!(done, vec!["Sodium", "Fabric API"]);
         assert_eq!(*fake.fetched.borrow(), vec!["sodium.jar", "fabric-api.jar"]);
@@ -230,6 +316,22 @@ mod tests {
         // Borrar el archivo lo saca del índice.
         forget(&paths, &instance, "fabric-api.jar.disabled");
         assert_eq!(load_index(&paths, &instance).mods.len(), 1);
+        // Sale una versión nueva: se detecta, se aplica y el archivo viejo desaparece.
+        *fake.newer.borrow_mut() = "v9".into();
+        let updates = check_updates(&fake, &paths, &instance, &mut |_| {}).unwrap();
+        assert_eq!(updates.len(), 1);
+        assert_eq!(updates[0].old_filename, "sodium.jar");
+        std::fs::rename(instance.mods_dir(&paths).join("sodium.jar"), instance.mods_dir(&paths).join("sodium.jar.disabled")).unwrap();
+        apply_update(&fake, &paths, &instance, &updates[0], &mut |_| {}).unwrap();
+        let dir = instance.mods_dir(&paths);
+        assert!(dir.join("sodium-2.jar.disabled").exists() && !dir.join("sodium.jar.disabled").exists());
+        assert!(check_updates(&fake, &paths, &instance, &mut |_| {}).unwrap().is_empty());
+        // Un mod fijado no se actualiza.
+        let mut index = load_index(&paths, &instance);
+        index.mods[0].pinned = true;
+        index.mods[0].version_id = "viejo".into();
+        save_index(&paths, &instance, &index).unwrap();
+        assert!(check_updates(&fake, &paths, &instance, &mut |_| {}).unwrap().is_empty());
         // Sin versión compatible, se explica.
         assert!(install(&fake, &paths, &instance, "nada", "Nada", &mut |_| {}).unwrap_err().contains("no tiene una versión"));
         // Sin loader no se instala.
