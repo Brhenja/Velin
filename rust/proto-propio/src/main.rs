@@ -9,7 +9,9 @@ use std::time::{Duration, Instant};
 
 use proto_propio::screen::{Action, MainEvent, MainScreen, MenuAction, Texts, MENU, WINDOW_HEIGHT, WINDOW_WIDTH};
 use proto_propio::accounts_screen::{AccountsEvent, AccountsScreen, ACCOUNTS_SIZE};
-use proto_propio::mods_screen::{ModsEvent, ModsScreen, Source, MODS_SIZE};
+use proto_propio::mods_screen::{ModsEvent, ModsScreen, MODS_SIZE};
+use proto_propio::version_screen::{VersionEvent, VersionScreen, VERSIONS_SIZE};
+use velin_core::services::mod_browser::{self, SearchPage, SearchRequest, VersionChoice};
 use velin_core::services::mod_installer::{self, CurseForge, Modrinth, UpdateInfo};
 use velin_core::services::mods;
 use proto_propio::dialogs::{DialogEvent, DialogScreen};
@@ -186,7 +188,13 @@ enum UserEvent {
     /// Se cerró el diálogo de elegir sonido (`None` = se canceló).
     SoundChosen(Option<String>),
     /// Llegaron los resultados de la búsqueda de mods.
-    ModSearchDone(Result<Vec<ContentProject>, String>),
+    ModSearchDone(Result<(usize, SearchPage), String>),
+    /// Llegaron las categorías de una fuente.
+    ModCategories(Result<Vec<(String, String)>, String>),
+    /// Llegaron las versiones de un mod para elegir.
+    ModVersions(Result<(ContentProject, Vec<VersionChoice>), String>),
+    /// Se abrió la ventana de Mods: busca de una vez.
+    ModsOpened,
     /// Un aviso de cómo va la instalación de un mod.
     ModStatus(String),
     /// Terminó la instalación: los títulos de lo que se instaló.
@@ -333,39 +341,6 @@ impl ModsCtx {
     }
 }
 
-/// La búsqueda de mods en una de las dos fuentes (con internet: va en un hilo aparte).
-fn search_mods(source: Source, query: &str, instance: &Instance, curse_forge_key: &str) -> Result<Vec<ContentProject>, String> {
-    match source {
-        Source::Modrinth => {
-            let loader = mod_installer::loader_name(instance.loader).ok_or("Esta instancia no tiene Fabric, Forge, Quilt ni NeoForge: no admite mods.")?;
-            let sort = if query.is_empty() { "downloads" } else { "relevance" };
-            let found = Modrinth::new().api.search_page(query, "mod", Some(&instance.mc_version), Some(loader), 0, 30, sort, None).map_err(|e| format!("No se pudo buscar: {e}"))?;
-            Ok(found
-                .hits
-                .into_iter()
-                .map(|h| ContentProject { source: ContentSource::Modrinth, id: h.project_id, title: h.title, author: h.author, description: String::new(), downloads: h.downloads })
-                .collect())
-        }
-        Source::CurseForge => {
-            let loader = mod_installer::cf_loader_type(instance.loader).ok_or("Esta instancia no tiene Fabric, Forge, Quilt ni NeoForge: no admite mods.")?;
-            let cf = CurseForge::new(curse_forge_key)?;
-            // 6 = mods, 2 = ordenar por popularidad.
-            let (mods, _) = cf.api.search_page(6, query, Some(&instance.mc_version), loader, 0, 30, 2, 0).map_err(|e| format!("No se pudo buscar: {e}"))?;
-            Ok(mods
-                .into_iter()
-                .map(|m| ContentProject {
-                    source: ContentSource::CurseForge,
-                    id: m.id.to_string(),
-                    title: m.name,
-                    author: m.authors.first().map(|a| a.name.clone()).unwrap_or_default(),
-                    description: m.summary,
-                    downloads: m.download_count as i64,
-                })
-                .collect())
-        }
-    }
-}
-
 fn open_folder(path: &std::path::Path) {
     #[cfg(windows)]
     let _ = std::process::Command::new("explorer").arg(path).spawn();
@@ -470,6 +445,7 @@ enum ChildKind {
     Settings(SettingsScreen),
     Accounts(AccountsScreen),
     Mods(ModsScreen),
+    Versions(VersionScreen),
     Dialog(DialogScreen),
 }
 
@@ -479,6 +455,7 @@ impl ChildKind {
             ChildKind::Settings(s) => s.animating(),
             ChildKind::Accounts(a) => a.animating(),
             ChildKind::Mods(a) => a.animating(),
+            ChildKind::Versions(a) => a.animating(),
             ChildKind::Dialog(d) => d.animating(),
         }
     }
@@ -494,6 +471,9 @@ impl ChildKind {
             ChildKind::Mods(a) => {
                 a.tick(dt);
             }
+            ChildKind::Versions(a) => {
+                a.tick(dt);
+            }
             ChildKind::Dialog(d) => {
                 d.tick(dt);
             }
@@ -505,6 +485,7 @@ enum ChildEvent {
     Settings(SettingsEvent),
     Accounts(AccountsEvent),
     Mods(ModsEvent),
+    Versions(VersionEvent),
     Dialog(DialogEvent),
 }
 
@@ -519,6 +500,8 @@ enum Pending {
     Settings,
     Accounts,
     Mods,
+    /// Elegir una versión: el mod, la versión de Minecraft y el texto de cada versión.
+    Versions(String, String, Vec<String>),
     Dialog(DialogScreen),
 }
 
@@ -528,6 +511,7 @@ impl ChildKind {
             ChildKind::Settings(_) => (WINDOW_WIDTH, SETTINGS_HEIGHT),
             ChildKind::Accounts(_) => ACCOUNTS_SIZE,
             ChildKind::Mods(_) => MODS_SIZE,
+            ChildKind::Versions(_) => VERSIONS_SIZE,
             ChildKind::Dialog(d) => d.size(),
         }
     }
@@ -537,6 +521,7 @@ impl ChildKind {
             ChildKind::Settings(s) => s.has_damage(),
             ChildKind::Accounts(a) => a.has_damage(),
             ChildKind::Mods(a) => a.has_damage(),
+            ChildKind::Versions(a) => a.has_damage(),
             ChildKind::Dialog(d) => d.has_damage(),
         }
     }
@@ -546,6 +531,7 @@ impl ChildKind {
             ChildKind::Settings(s) => s.take_damage(),
             ChildKind::Accounts(a) => a.take_damage(),
             ChildKind::Mods(a) => a.take_damage(),
+            ChildKind::Versions(a) => a.take_damage(),
             ChildKind::Dialog(d) => d.take_damage(),
         }
     }
@@ -555,6 +541,7 @@ impl ChildKind {
             ChildKind::Settings(s) => s.draw(canvas, text, fonts, region),
             ChildKind::Accounts(a) => a.draw(canvas, text, fonts, region),
             ChildKind::Mods(a) => a.draw(canvas, text, fonts, region),
+            ChildKind::Versions(a) => a.draw(canvas, text, fonts, region),
             ChildKind::Dialog(d) => d.draw(canvas, text, fonts, region),
         }
     }
@@ -564,6 +551,7 @@ impl ChildKind {
             ChildKind::Settings(s) => s.mouse_move(ctx, x, y),
             ChildKind::Accounts(a) => a.mouse_move(ctx, x, y),
             ChildKind::Mods(a) => a.mouse_move(ctx, x, y),
+            ChildKind::Versions(a) => a.mouse_move(ctx, x, y),
             ChildKind::Dialog(d) => d.mouse_move(ctx, x, y),
         }
     }
@@ -573,6 +561,7 @@ impl ChildKind {
             ChildKind::Settings(s) => s.mouse_leave(ctx),
             ChildKind::Accounts(a) => a.mouse_leave(ctx),
             ChildKind::Mods(a) => a.mouse_leave(ctx),
+            ChildKind::Versions(a) => a.mouse_leave(ctx),
             ChildKind::Dialog(d) => d.mouse_leave(ctx),
         }
     }
@@ -582,6 +571,7 @@ impl ChildKind {
             ChildKind::Settings(s) => s.mouse_down(ctx, x, y, mods, now).into_iter().map(ChildEvent::Settings).collect(),
             ChildKind::Accounts(a) => a.mouse_down(ctx, x, y, mods, now).into_iter().map(ChildEvent::Accounts).collect(),
             ChildKind::Mods(a) => a.mouse_down(ctx, x, y, mods, now).into_iter().map(ChildEvent::Mods).collect(),
+            ChildKind::Versions(a) => a.mouse_down(ctx, x, y, mods, now).into_iter().map(ChildEvent::Versions).collect(),
             ChildKind::Dialog(d) => d.mouse_down(ctx, x, y, mods, now).into_iter().map(ChildEvent::Dialog).collect(),
         }
     }
@@ -591,6 +581,7 @@ impl ChildKind {
             ChildKind::Settings(s) => s.mouse_up(x, y).into_iter().map(ChildEvent::Settings).collect(),
             ChildKind::Accounts(a) => a.mouse_up(x, y).into_iter().map(ChildEvent::Accounts).collect(),
             ChildKind::Mods(a) => a.mouse_up(x, y).into_iter().map(ChildEvent::Mods).collect(),
+            ChildKind::Versions(a) => a.mouse_up(x, y).into_iter().map(ChildEvent::Versions).collect(),
             ChildKind::Dialog(d) => d.mouse_up(x, y).into_iter().map(ChildEvent::Dialog).collect(),
         }
     }
@@ -600,6 +591,7 @@ impl ChildKind {
             ChildKind::Settings(s) => s.wheel(x, y, lines),
             ChildKind::Accounts(a) => a.wheel(x, y, lines),
             ChildKind::Mods(a) => a.wheel(x, y, lines),
+            ChildKind::Versions(a) => a.wheel(x, y, lines),
             ChildKind::Dialog(d) => d.wheel(x, y, lines),
         }
     }
@@ -609,6 +601,7 @@ impl ChildKind {
             ChildKind::Settings(s) => s.key(ctx, key, mods).into_iter().map(ChildEvent::Settings).collect(),
             ChildKind::Accounts(a) => a.key(ctx, key, mods).into_iter().map(ChildEvent::Accounts).collect(),
             ChildKind::Mods(a) => a.key(ctx, key, mods).into_iter().map(ChildEvent::Mods).collect(),
+            ChildKind::Versions(a) => a.key(ctx, key, mods).into_iter().map(ChildEvent::Versions).collect(),
             ChildKind::Dialog(d) => d.key(ctx, key, mods).into_iter().map(ChildEvent::Dialog).collect(),
         }
     }
@@ -617,7 +610,8 @@ impl ChildKind {
         match self {
             ChildKind::Settings(s) => s.tick_caret(),
             ChildKind::Accounts(a) => a.tick_caret(),
-            ChildKind::Mods(a) => { let _ = a; false },
+            ChildKind::Mods(a) => a.tick_caret(),
+            ChildKind::Versions(_) => false,
             ChildKind::Dialog(d) => d.tick_caret(),
         }
     }
@@ -626,7 +620,8 @@ impl ChildKind {
         match self {
             ChildKind::Settings(s) => s.wants_blink(),
             ChildKind::Accounts(a) => a.wants_blink(),
-            ChildKind::Mods(a) => { let _ = a; false },
+            ChildKind::Mods(a) => a.wants_blink(),
+            ChildKind::Versions(_) => false,
             ChildKind::Dialog(d) => d.wants_blink(),
         }
     }
@@ -635,7 +630,8 @@ impl ChildKind {
         match self {
             ChildKind::Settings(s) => s.wants_text_cursor(x, y),
             ChildKind::Accounts(a) => a.wants_text_cursor(x, y),
-            ChildKind::Mods(a) => { let _ = (a, x, y); false },
+            ChildKind::Mods(a) => a.wants_text_cursor(x, y),
+            ChildKind::Versions(a) => { let _ = (a, x, y); false },
             ChildKind::Dialog(d) => d.wants_text_cursor(x, y),
         }
     }
@@ -721,6 +717,8 @@ struct App {
     installing: bool,
     /// Las actualizaciones de mods que se encontraron y todavía no se instalaron.
     found_updates: Vec<UpdateInfo>,
+    /// El mod y las versiones que se están mostrando en la ventana de "Elegir versión".
+    version_target: Option<(ContentProject, Vec<VersionChoice>)>,
 }
 
 impl App {
@@ -776,6 +774,7 @@ impl App {
             frame: None,
             installing: false,
             found_updates: Vec::new(),
+            version_target: None,
         };
         let group = app.app_settings.group_filter.clone();
         app.reload_instances(None, Some(group));
@@ -1016,17 +1015,56 @@ impl App {
                 }
                 self.found_updates.clear();
             }
+            UserEvent::ModsOpened => {
+                let Some(instance) = self.mods_instance() else { return };
+                let request = mod_browser::default_request(ContentSource::Modrinth, &instance);
+                if let Some((_, s)) = self.mods_window() {
+                    s.set_initial_filters(&request);
+                }
+                self.handle_mods_event_any(ModsEvent::LoadCategories(ContentSource::Modrinth));
+                self.handle_mods_event_any(ModsEvent::Search(request));
+            }
+            UserEvent::ModCategories(result) => {
+                if let (Ok(list), Some((_, s))) = (result, self.mods_window()) {
+                    s.set_categories(list);
+                }
+            }
+            UserEvent::ModVersions(result) => {
+                match result {
+                    Ok((project, choices)) if !choices.is_empty() => {
+                        let mc = self.mods_instance().map(|i| i.mc_version).unwrap_or_default();
+                        let labels = choices.iter().map(VersionChoice::label).collect();
+                        self.version_target = Some((project.clone(), choices));
+                        self.pending.push(Pending::Versions(project.title, mc, labels));
+                    }
+                    Ok(_) => {
+                        let text = self.loc.t("pick_version_none").replace("{0}", &self.mods_instance().map(|i| i.mc_version).unwrap_or_default());
+                        if let Some((_, s)) = self.mods_window() {
+                            s.set_busy(false);
+                            s.set_message(&text);
+                        }
+                    }
+                    Err(e) => {
+                        if let Some((_, s)) = self.mods_window() {
+                            s.set_busy(false);
+                            s.set_message(&e);
+                        }
+                    }
+                }
+            }
             UserEvent::ModSearchDone(result) => {
+                let results_text = self.loc.t("results_count");
                 if let Some((_, s)) = self.mods_window() {
                     s.set_busy(false);
                     match result {
-                        Ok(hits) if hits.is_empty() => {
-                            s.set_results(Vec::new());
+                        Ok((page, found)) if found.items.is_empty() => {
+                            s.set_results(page, found);
                             s.set_message("No se encontró nada para esa búsqueda.");
                         }
-                        Ok(hits) => {
-                            s.set_results(hits);
-                            s.set_message("");
+                        Ok((page, found)) => {
+                            let total = found.total;
+                            s.set_results(page, found);
+                            s.set_message(&results_text.replace("{0}", &total.to_string()));
                         }
                         Err(e) => s.set_message(&e),
                     }
@@ -1485,7 +1523,12 @@ impl App {
                     let Some(instance) = self.selected_instance() else { continue };
                     let title = format!("Mods · {}", instance.name);
                     let rows = mods::installed_rows(&instance.mods_dir(&self.paths), &mod_installer::load_index(&self.paths, &instance));
+                    let _ = self.proxy.send_event(UserEvent::ModsOpened);
                     (ChildKind::Mods(ModsScreen::new(self.ui_theme.clone(), &self.loc, &instance.name, rows, &self.app_settings.mods_sort)), title)
+                }
+                Pending::Versions(project, mc, labels) => {
+                    let title = project.clone();
+                    (ChildKind::Versions(VersionScreen::new(self.ui_theme.clone(), &self.loc, &project, &mc, labels)), title)
                 }
                 Pending::Dialog(d) => (ChildKind::Dialog(d), "Velin".to_string()),
             };
@@ -1844,9 +1887,8 @@ impl App {
         self.all_instances.iter().find(|i| i.name == name).cloned()
     }
 
-    /// Busca en Modrinth o CurseForge, en otro hilo, mods para la instancia de la ventana.
-    fn start_mod_search(&mut self, source: Source, query: String) {
-        let Some(instance) = self.mods_instance() else { return };
+    /// Busca en Modrinth o CurseForge, en otro hilo, mods para la ventana de Mods.
+    fn start_mod_search(&mut self, request: SearchRequest) {
         let key = self.app_settings.curse_forge_api_key.clone();
         if let Some((_, s)) = self.mods_window() {
             s.set_busy(true);
@@ -1854,15 +1896,53 @@ impl App {
         }
         let proxy = Mutex::new(self.proxy.clone());
         std::thread::spawn(move || {
-            let result = search_mods(source, &query, &instance, &key);
+            let result = mod_browser::search(&request, &key).map(|page| (request.page, page));
             if let Ok(p) = proxy.lock() {
                 let _ = p.send_event(UserEvent::ModSearchDone(result));
             }
         });
     }
 
+    fn start_load_categories(&mut self, source: ContentSource) {
+        let key = self.app_settings.curse_forge_api_key.clone();
+        let proxy = Mutex::new(self.proxy.clone());
+        std::thread::spawn(move || {
+            let result = mod_browser::categories(source, &key);
+            if let Ok(p) = proxy.lock() {
+                let _ = p.send_event(UserEvent::ModCategories(result));
+            }
+        });
+    }
+
+    /// Trae las versiones del mod para elegir una.
+    fn start_pick_version(&mut self, project: ContentProject) {
+        let Some(instance) = self.mods_instance() else { return };
+        let key = self.app_settings.curse_forge_api_key.clone();
+        if let Some((_, s)) = self.mods_window() {
+            s.set_busy(true);
+            s.set_message("Buscando versiones...");
+        }
+        let proxy = Mutex::new(self.proxy.clone());
+        std::thread::spawn(move || {
+            let result = mod_browser::versions(project.source, &project.id, &instance, &key).map(|v| (project, v));
+            if let Ok(p) = proxy.lock() {
+                let _ = p.send_event(UserEvent::ModVersions(result));
+            }
+        });
+    }
+
+    /// Los detalles de un mod: lo que se sabe de él y un botón para abrir su página.
+    fn show_details(&mut self, project: ContentProject) {
+        let description = if project.description.trim().is_empty() { self.loc.t("detail_no_description") } else { project.description.clone() };
+        let downloads = self.loc.t("detail_downloads").replace("{0}", &velin_core::models::content::format_thousands(project.downloads, '.'));
+        let message = format!("{}\n{} · {}\n\n{}", project.title, self.loc.t("detail_by").replace("{0}", &project.author), downloads, description);
+        let accept = if project.source == ContentSource::CurseForge { "CurseForge" } else { "Modrinth" };
+        let dialog = DialogScreen::confirm(self.ui_theme.clone(), &project.title, &message, accept, &self.loc.t("btn_close"), &format!("open_url:{}", project.url));
+        self.open_dialog(dialog);
+    }
+
     /// Instala el mod elegido (con sus dependencias) en otro hilo.
-    fn start_mod_install(&mut self, source: Source, project_id: String, title: String) {
+    fn start_mod_install(&mut self, source: ContentSource, project_id: String, title: String) {
         let Some(instance) = self.mods_instance() else { return };
         if self.installing {
             return;
@@ -1880,8 +1960,8 @@ impl App {
             };
             let mut status = |s: &str| send(UserEvent::ModStatus(s.to_string()));
             let result = match source {
-                Source::Modrinth => mod_installer::install(&Modrinth::new(), &paths, &instance, &project_id, &title, &mut status),
-                Source::CurseForge => match (CurseForge::new(&key), project_id.parse::<i32>()) {
+                ContentSource::Modrinth => mod_installer::install(&Modrinth::new(), &paths, &instance, &project_id, &title, &mut status),
+                ContentSource::CurseForge => match (CurseForge::new(&key), project_id.parse::<i32>()) {
                     (Ok(cf), Ok(id)) => mod_installer::install_curseforge(&cf, &paths, &instance, id, &title, &mut status),
                     (Err(e), _) => Err(e),
                     (_, Err(_)) => Err("Ese mod no tiene un número válido en CurseForge.".to_string()),
@@ -1889,6 +1969,50 @@ impl App {
             };
             send(UserEvent::ModInstalled(result));
         });
+    }
+
+    fn handle_version_event(&mut self, id: WindowId, event: VersionEvent) {
+        match event {
+            VersionEvent::DragWindow => self.drag_child(id),
+            VersionEvent::Minimize => self.minimize_all(),
+            VersionEvent::Close => {
+                self.version_target = None;
+                self.close_child(id);
+                if let Some((_, s)) = self.mods_window() {
+                    s.set_busy(false);
+                    s.set_message("");
+                }
+            }
+            VersionEvent::Install(index) => {
+                let Some((project, choices)) = self.version_target.take() else { return };
+                let (Some(choice), Some(instance)) = (choices.into_iter().nth(index), self.mods_instance()) else { return };
+                self.close_child(id);
+                if self.installing {
+                    return;
+                }
+                self.installing = true;
+                if let Some((_, s)) = self.mods_window() {
+                    s.set_busy(true);
+                }
+                let (paths, key, proxy) = (self.paths.clone(), self.app_settings.curse_forge_api_key.clone(), Mutex::new(self.proxy.clone()));
+                std::thread::spawn(move || {
+                    let send = |event: UserEvent| {
+                        if let Ok(p) = proxy.lock() {
+                            let _ = p.send_event(event);
+                        }
+                    };
+                    let mut status = |s: &str| send(UserEvent::ModStatus(s.to_string()));
+                    let result = match choice {
+                        VersionChoice::Modrinth(v) => mod_installer::install_modrinth_version(&Modrinth::new(), &paths, &instance, v, &project.title, &mut status),
+                        VersionChoice::CurseForge(f) => match CurseForge::new(&key) {
+                            Ok(cf) => mod_installer::install_curseforge_file(&cf, &paths, &instance, f, &project.title, &mut status),
+                            Err(e) => Err(e),
+                        },
+                    };
+                    send(UserEvent::ModInstalled(result));
+                });
+            }
+        }
     }
 
     /// Un evento de la ventana de Mods que no depende de cuál ventana lo mandó.
@@ -1974,7 +2098,10 @@ impl App {
                 self.app_settings.mods_sort = mode;
                 let _ = settings::save(&self.paths, &self.app_settings);
             }
-            ModsEvent::Search { source, query } => self.start_mod_search(source, query),
+            ModsEvent::Search(request) => self.start_mod_search(request),
+            ModsEvent::LoadCategories(source) => self.start_load_categories(source),
+            ModsEvent::PickVersion(project) => self.start_pick_version(project),
+            ModsEvent::Details(project) => self.show_details(project),
             ModsEvent::Install { source, project_id, title } => self.start_mod_install(source, project_id, title),
             ModsEvent::Delete(file) => {
                 let (instance, paths) = (self.mods_instance(), self.paths.clone());
@@ -2054,6 +2181,8 @@ impl App {
                         self.delete_instance(name);
                     } else if let Some(account_id) = tag.strip_prefix("remove_account:") {
                         self.remove_account(account_id);
+                    } else if let Some(url) = tag.strip_prefix("open_url:").filter(|u| u.starts_with("https://")) {
+                        open_target(url);
                     }
                     return;
                 }
@@ -2067,6 +2196,7 @@ impl App {
                 ChildEvent::Settings(e) => self.handle_settings_events(id, vec![e]),
                 ChildEvent::Accounts(e) => self.handle_accounts_events(id, vec![e]),
                 ChildEvent::Mods(e) => self.handle_mods_event(id, e),
+                ChildEvent::Versions(e) => self.handle_version_event(id, e),
                 ChildEvent::Dialog(e) => self.handle_dialog_events(id, vec![e]),
             }
         }

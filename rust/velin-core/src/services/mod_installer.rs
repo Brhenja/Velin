@@ -115,6 +115,8 @@ struct Run<'a> {
     visited: HashSet<String>,
     installed: Vec<String>,
     status: &'a mut dyn FnMut(&str),
+    /// Una versión elegida a mano para el mod pedido (queda fijada).
+    forced: Option<ModrinthVersion>,
 }
 
 impl Run<'_> {
@@ -123,8 +125,15 @@ impl Run<'_> {
             return Ok(());
         }
         (self.status)(&format!("Buscando {title}..."));
-        let versions = self.catalog.versions(project_id, &self.mc_version, self.loader)?;
-        let version = versions.into_iter().next().ok_or_else(|| format!("{title} no tiene una versión para Minecraft {} con {}.", self.mc_version, self.loader))?;
+        let forced = if depth == 0 { self.forced.take() } else { None };
+        let pinned = forced.is_some();
+        let version = match forced {
+            Some(v) => v,
+            None => {
+                let versions = self.catalog.versions(project_id, &self.mc_version, self.loader)?;
+                versions.into_iter().next().ok_or_else(|| format!("{title} no tiene una versión para Minecraft {} con {}.", self.mc_version, self.loader))?
+            }
+        };
         let file = version
             .files
             .iter()
@@ -143,6 +152,7 @@ impl Run<'_> {
             version_id: version.id.clone(),
             filename: file.filename.clone(),
             sha1: file.hashes.as_ref().map(|h| h.sha1.clone()).unwrap_or_default(),
+            pinned,
             ..InstalledMod::default()
         });
         self.installed.push(title.to_string());
@@ -173,7 +183,7 @@ pub fn install(catalog: &dyn ModCatalog, paths: &Paths, instance: &Instance, pro
     let loader = loader_name(instance.loader).ok_or("Esta instancia no tiene Fabric, Forge, Quilt ni NeoForge: no admite mods.")?;
     let mods_dir = instance.mods_dir(paths);
     std::fs::create_dir_all(&mods_dir).map_err(|e| format!("No se pudo crear la carpeta de mods: {e}"))?;
-    let mut run = Run { catalog, mods_dir, mc_version: instance.mc_version.clone(), loader, index: load_index(paths, instance), visited: HashSet::new(), installed: Vec::new(), status };
+    let mut run = Run { catalog, mods_dir, mc_version: instance.mc_version.clone(), loader, index: load_index(paths, instance), visited: HashSet::new(), installed: Vec::new(), status, forced: None };
     let result = run.install(project_id, title, 0);
     let saved = save_index(paths, instance, &run.index);
     result?;
@@ -257,6 +267,7 @@ struct CfRun<'a> {
     visited: HashSet<i32>,
     installed: Vec<String>,
     status: &'a mut dyn FnMut(&str),
+    forced: Option<CfFile>,
 }
 
 impl CfRun<'_> {
@@ -267,8 +278,15 @@ impl CfRun<'_> {
             return Ok(());
         }
         (self.status)(&format!("Buscando {title}..."));
-        let files = self.catalog.files(mod_id, &self.mc_version, self.loader_type)?;
-        let file = best_cf_file(files).ok_or_else(|| format!("{title} no tiene una versión para Minecraft {} con ese loader.", self.mc_version))?;
+        let forced = if depth == 0 { self.forced.take() } else { None };
+        let pinned = forced.is_some();
+        let file = match forced {
+            Some(f) => f,
+            None => {
+                let files = self.catalog.files(mod_id, &self.mc_version, self.loader_type)?;
+                best_cf_file(files).ok_or_else(|| format!("{title} no tiene una versión para Minecraft {} con ese loader.", self.mc_version))?
+            }
+        };
         let dest = self.mods_dir.join(&file.file_name);
         let disabled = self.mods_dir.join(format!("{}.disabled", file.file_name));
         if !dest.exists() && !disabled.exists() {
@@ -283,6 +301,7 @@ impl CfRun<'_> {
             version_id: file.id.to_string(),
             filename: file.file_name.clone(),
             sha1: file.hashes.iter().find(|h| h.algo == 1).map(|h| h.value.clone()).unwrap_or_default(),
+            pinned,
             ..InstalledMod::default()
         });
         self.installed.push(title.to_string());
@@ -299,7 +318,49 @@ pub fn install_curseforge(catalog: &dyn CfCatalog, paths: &Paths, instance: &Ins
     let loader_type = cf_loader_type(instance.loader).ok_or("Esta instancia no tiene Fabric, Forge, Quilt ni NeoForge: no admite mods.")?;
     let mods_dir = instance.mods_dir(paths);
     std::fs::create_dir_all(&mods_dir).map_err(|e| format!("No se pudo crear la carpeta de mods: {e}"))?;
-    let mut run = CfRun { catalog, mods_dir, mc_version: instance.mc_version.clone(), loader_type, index: load_index(paths, instance), visited: HashSet::new(), installed: Vec::new(), status };
+    let mut run = CfRun { catalog, mods_dir, mc_version: instance.mc_version.clone(), loader_type, index: load_index(paths, instance), visited: HashSet::new(), installed: Vec::new(), status, forced: None };
+    let result = run.install(mod_id, title, 0);
+    let saved = save_index(paths, instance, &run.index);
+    result?;
+    saved?;
+    Ok(run.installed)
+}
+
+/// Quita del disco y del índice la versión que hubiera instalada de ese proyecto (para cambiarla por otra elegida).
+fn remove_installed(paths: &Paths, instance: &Instance, source: &str, project_id: &str) {
+    let mut index = load_index(paths, instance);
+    let dir = instance.mods_dir(paths);
+    for m in index.mods.iter().filter(|m| m.source == source && m.project_id == project_id) {
+        let _ = std::fs::remove_file(dir.join(&m.filename));
+        let _ = std::fs::remove_file(dir.join(format!("{}.disabled", m.filename)));
+    }
+    index.mods.retain(|m| !(m.source == source && m.project_id == project_id));
+    let _ = save_index(paths, instance, &index);
+}
+
+/// Instala una versión concreta de Modrinth (reemplaza la que hubiera) y la fija: las actualizaciones no la cambian.
+pub fn install_modrinth_version(catalog: &dyn ModCatalog, paths: &Paths, instance: &Instance, version: ModrinthVersion, title: &str, status: &mut dyn FnMut(&str)) -> Result<Vec<String>, String> {
+    let loader = loader_name(instance.loader).ok_or("Esta instancia no admite mods.")?;
+    let mods_dir = instance.mods_dir(paths);
+    std::fs::create_dir_all(&mods_dir).map_err(|e| format!("No se pudo crear la carpeta de mods: {e}"))?;
+    let project_id = version.project_id.clone();
+    remove_installed(paths, instance, "modrinth", &project_id);
+    let mut run = Run { catalog, mods_dir, mc_version: instance.mc_version.clone(), loader, index: load_index(paths, instance), visited: HashSet::new(), installed: Vec::new(), status, forced: Some(version) };
+    let result = run.install(&project_id, title, 0);
+    let saved = save_index(paths, instance, &run.index);
+    result?;
+    saved?;
+    Ok(run.installed)
+}
+
+/// Instala un archivo concreto de CurseForge (reemplaza el que hubiera) y lo fija.
+pub fn install_curseforge_file(catalog: &dyn CfCatalog, paths: &Paths, instance: &Instance, file: CfFile, title: &str, status: &mut dyn FnMut(&str)) -> Result<Vec<String>, String> {
+    let loader_type = cf_loader_type(instance.loader).ok_or("Esta instancia no admite mods.")?;
+    let mods_dir = instance.mods_dir(paths);
+    std::fs::create_dir_all(&mods_dir).map_err(|e| format!("No se pudo crear la carpeta de mods: {e}"))?;
+    let mod_id = file.mod_id;
+    remove_installed(paths, instance, "curseforge", &mod_id.to_string());
+    let mut run = CfRun { catalog, mods_dir, mc_version: instance.mc_version.clone(), loader_type, index: load_index(paths, instance), visited: HashSet::new(), installed: Vec::new(), status, forced: Some(file) };
     let result = run.install(mod_id, title, 0);
     let saved = save_index(paths, instance, &run.index);
     result?;
@@ -367,7 +428,7 @@ pub fn apply_update(catalog: &dyn ModCatalog, paths: &Paths, instance: &Instance
             let _ = std::fs::remove_file(stale);
         }
     }
-    let mut run = Run { catalog, mods_dir, mc_version: instance.mc_version.clone(), loader, index: load_index(paths, instance), visited: HashSet::new(), installed: vec![update.title.clone()], status };
+    let mut run = Run { catalog, mods_dir, mc_version: instance.mc_version.clone(), loader, index: load_index(paths, instance), visited: HashSet::new(), installed: vec![update.title.clone()], status, forced: None };
     run.visited.insert(update.project_id.clone());
     if let Some(entry) = run.index.mods.iter_mut().find(|m| m.project_id == update.project_id && m.source == "modrinth") {
         entry.version_id = update.version.id.clone();

@@ -3,7 +3,8 @@
 //! avisa con `ModsEvent`s y quien la maneja le devuelve datos con `set_rows`, `set_results` y `set_message`.
 
 use crate::screen::TOP;
-use velin_core::models::content::ContentProject;
+use velin_core::models::content::{ContentProject, ContentSource};
+use velin_core::services::mod_browser::{self, SearchPage, SearchRequest};
 use velin_core::services::language::Localization;
 use velin_core::services::mod_list_view as view;
 use velin_core::services::mods::InstalledRow;
@@ -12,6 +13,15 @@ use velin_ui::{
 };
 
 pub const MODS_SIZE: (f32, f32) = (800.0, 512.0 + TOP);
+
+const ID_FSORT: &str = "fsort";
+const ID_FCAT: &str = "fcat";
+const ID_FVER: &str = "fver";
+const ID_FLOADER: &str = "floader";
+const ID_PREV: &str = "prev";
+const ID_NEXT: &str = "next";
+const ID_VERSION: &str = "version";
+const ID_DETAILS: &str = "details";
 
 const ID_SOURCE: &str = "source";
 const ID_QUERY: &str = "query";
@@ -25,14 +35,7 @@ const ID_TOGGLE: &str = "toggle";
 const ID_ADD: &str = "add";
 const ID_UPDATES: &str = "updates";
 
-/// De dónde se buscan los mods.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Source {
-    Modrinth,
-    CurseForge,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum ModsEvent {
     DragWindow,
     Minimize,
@@ -43,8 +46,14 @@ pub enum ModsEvent {
     OpenFolder,
     CheckUpdates,
     ApplyUpdates,
-    Search { source: Source, query: String },
-    Install { source: Source, project_id: String, title: String },
+    Search(SearchRequest),
+    /// Instalar el último de los que se encuentran.
+    Install { source: ContentSource, project_id: String, title: String },
+    /// Mostrar las versiones de un mod para elegir una.
+    PickVersion(ContentProject),
+    Details(ContentProject),
+    /// Hay que traer las categorías de esa fuente.
+    LoadCategories(ContentSource),
     /// Se eligió otro orden para los instalados (el modo de `mod_list_view`).
     SortChanged(String),
 }
@@ -58,6 +67,13 @@ pub struct ModsScreen {
     /// Qué fila de `rows` muestra cada renglón de la lista (ya filtradas y ordenadas).
     shown: Vec<usize>,
     hits: Vec<ContentProject>,
+    page: usize,
+    total_pages: usize,
+    /// Los identificadores de las categorías del desplegable (la primera, vacía, es "todas").
+    category_ids: Vec<String>,
+    all_categories: String,
+    pager_template: String,
+    message: String,
     sort_mode: String,
     /// El nombre de la instancia cuyos mods se están viendo.
     pub instance: String,
@@ -101,7 +117,23 @@ impl ModsScreen {
         form.add(ID_SOURCE, Control::Drop(Dropdown::new(r(12.0, 12.0, 130.0, 26.0), vec!["Modrinth".into(), "CurseForge".into()], 0)));
         form.add(ID_QUERY, Control::Text(TextBox::new(r(148.0, 12.0, 180.0, 26.0), "")));
         form.add(ID_SEARCH, button(r(334.0, 10.0, 88.0, 30.0), &loc.t("btn_search")));
-        form.add(ID_INSTALL, button(r(12.0, 408.0, 410.0, 32.0), &loc.t("btn_install_arrow")));
+        // Filtros: orden, categoría, versión de Minecraft y loader (los de la instancia, pero se pueden cambiar).
+        let relevance: Vec<String> = ["filter_sort_relevance", "filter_sort_downloads", "filter_sort_newest", "filter_sort_updated"].iter().map(|k| loc.t(k)).collect();
+        form.add(ID_FSORT, Control::Drop(Dropdown::new(r(12.0, 46.0, 98.0, 24.0), relevance, 1)));
+        form.add(ID_FCAT, Control::Drop(Dropdown::new(r(114.0, 46.0, 118.0, 24.0), vec![loc.t("filter_all_categories")], 0)));
+        let mut version = TextBox::new(r(236.0, 46.0, 66.0, 24.0), "");
+        version.placeholder = loc.t("filter_any_version");
+        form.add(ID_FVER, Control::Text(version));
+        let mut loaders = vec![loc.t("filter_any_loader")];
+        loaders.extend(["Fabric", "Forge", "Quilt", "NeoForge"].iter().map(|l| l.to_string()));
+        form.add(ID_FLOADER, Control::Drop(Dropdown::new(r(306.0, 46.0, 116.0, 24.0), loaders, 0)));
+
+        // Páginas y acciones sobre el resultado elegido.
+        form.add(ID_PREV, button(r(12.0, 378.0, 40.0, 24.0), "<"));
+        form.add(ID_NEXT, button(r(382.0, 378.0, 40.0, 24.0), ">"));
+        form.add(ID_INSTALL, button(r(12.0, 408.0, 180.0, 32.0), &loc.t("btn_install_arrow")));
+        form.add(ID_VERSION, button(r(198.0, 408.0, 132.0, 32.0), &loc.t("btn_pick_version")));
+        form.add(ID_DETAILS, button(r(336.0, 408.0, 86.0, 32.0), &loc.t("btn_details")));
         form.add(ID_FOLDER, button(r(12.0, 446.0, 410.0, 32.0), &loc.t("btn_open_folder")));
 
         // Derecha: los instalados.
@@ -120,12 +152,18 @@ impl ModsScreen {
 
         let mut screen = ModsScreen {
             form,
-            results: ListView::new(r(12.0, 48.0, 410.0, 352.0), Vec::new()),
+            results: ListView::new(r(12.0, 76.0, 410.0, 298.0), Vec::new()),
             installed: ListView::new(r(438.0, 70.0, 340.0, 330.0), Vec::new()),
             title: TitleBar::new(&format!("Mods · {instance}"), MODS_SIZE.0, Some(RgbaImage::velin_icon())),
             rows: Vec::new(),
             shown: Vec::new(),
             hits: Vec::new(),
+            page: 0,
+            total_pages: 1,
+            category_ids: vec![String::new()],
+            all_categories: loc.t("filter_all_categories"),
+            pager_template: loc.t("pager_label"),
+            message: String::new(),
             sort_mode: sort_mode.to_string(),
             instance: instance.to_string(),
             off_mark: loc.t("mod_off"),
@@ -148,8 +186,55 @@ impl ModsScreen {
         self.installed.selected.and_then(|i| self.shown.get(i)).and_then(|&r| self.rows.get(r))
     }
 
-    fn source(&self) -> Source {
-        if self.form.selected(ID_SOURCE) == Some(1) { Source::CurseForge } else { Source::Modrinth }
+    fn source(&self) -> ContentSource {
+        if self.form.selected(ID_SOURCE) == Some(1) { ContentSource::CurseForge } else { ContentSource::Modrinth }
+    }
+
+    /// El pedido de búsqueda con lo que dicen los controles.
+    fn request(&self, page: usize) -> SearchRequest {
+        let category = self.form.selected(ID_FCAT).and_then(|i| self.category_ids.get(i)).cloned().unwrap_or_default();
+        SearchRequest {
+            source: self.source(),
+            query: self.query(),
+            sort: self.form.selected(ID_FSORT).unwrap_or(0),
+            category,
+            mc_version: self.form.text_of(ID_FVER).unwrap_or_default().trim().to_string(),
+            loader: self.form.selected(ID_FLOADER).unwrap_or(0),
+            page,
+        }
+    }
+
+    /// Cambia el filtro inicial (la versión y el loader de la instancia).
+    pub fn set_initial_filters(&mut self, request: &SearchRequest) {
+        self.form.set_text(ID_FVER, &request.mc_version);
+        if let Some(d) = self.form.dropdown_mut(ID_FLOADER) {
+            d.selected = request.loader.min(d.items.len() - 1);
+        }
+        if let Some(d) = self.form.dropdown_mut(ID_FSORT) {
+            d.selected = request.sort.min(d.items.len() - 1);
+        }
+        self.form.mark(window_rect());
+    }
+
+    /// Las categorías de la fuente: (identificador, nombre).
+    pub fn set_categories(&mut self, list: Vec<(String, String)>) {
+        let mut ids = vec![String::new()];
+        let mut names = vec![self.all_categories.clone()];
+        for (id, name) in list {
+            ids.push(id);
+            names.push(name);
+        }
+        self.category_ids = ids;
+        if let Some(d) = self.form.dropdown_mut(ID_FCAT) {
+            d.items = names;
+            d.selected = 0;
+        }
+        self.form.mark(window_rect());
+    }
+
+    /// El mod elegido en los resultados.
+    fn hit(&self) -> Option<&ContentProject> {
+        self.results.selected.and_then(|i| self.hits.get(i))
     }
 
     fn card(&self, row: &InstalledRow) -> String {
@@ -183,20 +268,24 @@ impl ModsScreen {
         self.apply_enabled();
     }
 
-    pub fn set_results(&mut self, hits: Vec<ContentProject>) {
-        let mut list = ListView::new(self.results.rect, hits.iter().map(|h| h.list_card('.')).collect());
+    pub fn set_results(&mut self, request_page: usize, page: SearchPage) {
+        let mut list = ListView::new(self.results.rect, page.items.iter().map(|h| h.list_card('.')).collect());
         list.row_height = 34.0;
         list.panel_style = true;
         self.results = list;
-        self.hits = hits;
+        self.hits = page.items;
+        self.page = request_page;
+        self.total_pages = ((page.total.max(0) as usize + mod_browser::PAGE_SIZE as usize - 1) / mod_browser::PAGE_SIZE as usize).max(1);
         self.apply_enabled();
+        self.rebuild_labels();
     }
 
     fn apply_enabled(&mut self) {
         let (busy, has_hit, has_row) = (self.busy, self.results.selected.is_some(), self.installed.selected.is_some());
         self.confirming = false;
         let label = self.delete_label.clone();
-        for (id, on) in [(ID_SEARCH, !busy), (ID_INSTALL, !busy && has_hit), (ID_DELETE, has_row), (ID_TOGGLE, has_row), (ID_ADD, !busy), (ID_UPDATES, !busy)] {
+        let (page, pages) = (self.page, self.total_pages);
+        for (id, on) in [(ID_SEARCH, !busy), (ID_INSTALL, !busy && has_hit), (ID_VERSION, !busy && has_hit), (ID_DETAILS, has_hit), (ID_PREV, !busy && page > 0), (ID_NEXT, !busy && page + 1 < pages), (ID_DELETE, has_row), (ID_TOGGLE, has_row), (ID_ADD, !busy), (ID_UPDATES, !busy)] {
             if let Some(b) = self.form.button_mut(id) {
                 b.enabled = on;
                 if id == ID_DELETE {
@@ -224,11 +313,22 @@ impl ModsScreen {
     }
 
     pub fn set_message(&mut self, text: &str) {
+        self.message = text.to_string();
+        self.rebuild_labels();
+    }
+
+    /// Los textos sueltos de la ventana: el título de los instalados, la página y el aviso de abajo.
+    fn rebuild_labels(&mut self) {
         self.form.labels_clear();
         let title = self.installed_label.clone();
         self.form.add_text(r(438.0, 14.0, 340.0, 20.0), &title, 13.0, false, false, false);
-        if !text.is_empty() {
-            self.form.add_text(message_area(), text, 11.0, false, false, false);
+        if !self.hits.is_empty() {
+            let label = self.pager_template.replace("{0}", &(self.page + 1).to_string()).replace("{1}", &self.total_pages.to_string());
+            self.form.add_text(r(58.0, 381.0, 318.0, 20.0), &label, 12.0, true, false, false);
+        }
+        if !self.message.is_empty() {
+            let text = self.message.clone();
+            self.form.add_text(message_area(), &text, 11.0, false, false, false);
         }
         self.form.mark(window_rect());
     }
@@ -285,19 +385,37 @@ impl ModsScreen {
                     self.refresh_installed(None);
                     out.push(ModsEvent::SortChanged(mode.to_string()));
                 }
-                // Al cambiar la fuente se vuelve a buscar, como en el C#.
+                // Al cambiar la fuente se piden sus categorías y se vuelve a buscar, como en el C#.
                 FormEvent::Changed(id) if id == ID_SOURCE => {
                     if !self.busy {
-                        out.push(ModsEvent::Search { source: self.source(), query: self.query() });
+                        out.push(ModsEvent::LoadCategories(self.source()));
+                        out.push(ModsEvent::Search(self.request(0)));
+                    }
+                }
+                FormEvent::Changed(id) if [ID_FSORT, ID_FCAT, ID_FLOADER].contains(&id.as_str()) => {
+                    if !self.busy {
+                        out.push(ModsEvent::Search(self.request(0)));
                     }
                 }
                 FormEvent::Activated(id) => {
                     let file = self.selected_row().map(|r| r.file_name.clone());
                     match (id.as_str(), file) {
-                        (ID_SEARCH, _) => out.push(ModsEvent::Search { source: self.source(), query: self.query() }),
+                        (ID_SEARCH, _) => out.push(ModsEvent::Search(self.request(0))),
+                        (ID_PREV, _) => out.push(ModsEvent::Search(self.request(self.page.saturating_sub(1)))),
+                        (ID_NEXT, _) => out.push(ModsEvent::Search(self.request(self.page + 1))),
+                        (ID_VERSION, _) => {
+                            if let Some(h) = self.hit() {
+                                out.push(ModsEvent::PickVersion(h.clone()));
+                            }
+                        }
+                        (ID_DETAILS, _) => {
+                            if let Some(h) = self.hit() {
+                                out.push(ModsEvent::Details(h.clone()));
+                            }
+                        }
                         (ID_INSTALL, _) => {
-                            if let Some(h) = self.results.selected.and_then(|i| self.hits.get(i)) {
-                                out.push(ModsEvent::Install { source: self.source(), project_id: h.id.clone(), title: h.title.clone() });
+                            if let Some(h) = self.hit() {
+                                out.push(ModsEvent::Install { source: h.source, project_id: h.id.clone(), title: h.title.clone() });
                             }
                         }
                         (ID_TOGGLE, Some(file)) => out.push(ModsEvent::Toggle(file)),
@@ -384,7 +502,7 @@ impl ModsScreen {
     pub fn key(&mut self, ctx: &mut TextCtx, key: &Key, mods: Modifiers) -> Vec<ModsEvent> {
         match key {
             Key::Escape if !self.form.has_open_list() => return vec![ModsEvent::Close],
-            Key::Enter if !self.busy && self.form.focus_id() == Some(ID_QUERY) => return vec![ModsEvent::Search { source: self.source(), query: self.query() }],
+            Key::Enter if !self.busy && [Some(ID_QUERY), Some(ID_FVER)].contains(&self.form.focus_id()) => return vec![ModsEvent::Search(self.request(0))],
             _ => {}
         }
         let events = self.form.key(ctx, key, mods);

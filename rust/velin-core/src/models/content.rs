@@ -24,6 +24,8 @@ pub struct ContentProject {
     pub author: String,
     pub description: String,
     pub downloads: i64,
+    /// La página del proyecto en la web.
+    pub url: String,
 }
 
 impl ContentProject {
@@ -228,7 +230,7 @@ mod tests {
         solo.game_versions = vec!["Fabric".into()]; // no empieza con número: no se muestra
         assert_eq!(solo.display(), "Jade");
 
-        let p = ContentProject { source: ContentSource::Modrinth, id: "a".into(), title: "Sodium".into(), author: "jelly".into(), description: String::new(), downloads: 1234567 };
+        let p = ContentProject { source: ContentSource::Modrinth, id: "a".into(), title: "Sodium".into(), author: "jelly".into(), description: String::new(), downloads: 1234567, url: String::new() };
         assert_eq!(p.list_card('.'), "Sodium\njelly · 1.234.567");
     }
 }

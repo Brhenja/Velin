@@ -4,5 +4,6 @@
 pub mod accounts_screen;
 pub mod dialogs;
 pub mod mods_screen;
+pub mod version_screen;
 pub mod screen;
 pub mod settings_screen;
