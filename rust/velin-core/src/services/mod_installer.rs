@@ -1,0 +1,239 @@
+//! Instalar mods desde Modrinth con sus dependencias obligatorias, y llevar el `mods.json` de la instancia (mismo formato que el C#).
+
+use std::collections::HashSet;
+use std::path::Path;
+
+use crate::models::instance::{Instance, ModLoader};
+use crate::models::modrinth::{InstalledMod, InstalledModsIndex, ModrinthFile, ModrinthVersion};
+use crate::services::atomic_file::write_all_text;
+use crate::services::file_downloader::{download, DownloadOptions};
+use crate::services::http::HttpClient;
+use crate::services::modrinth_api::ModrinthApi;
+use crate::services::paths::Paths;
+
+/// Cuántos niveles de dependencias se siguen como máximo.
+const MAX_DEPTH: u32 = 8;
+
+/// De dónde salen los mods (Modrinth; en las pruebas, uno falso).
+pub trait ModCatalog {
+    fn versions(&self, project_id: &str, mc_version: &str, loader: &str) -> Result<Vec<ModrinthVersion>, String>;
+    fn version_by_id(&self, version_id: &str) -> Result<Option<ModrinthVersion>, String>;
+    fn title(&self, project_id: &str) -> String;
+    fn fetch(&self, file: &ModrinthFile, dest: &Path) -> Result<(), String>;
+}
+
+pub struct Modrinth {
+    pub api: ModrinthApi,
+    pub client: HttpClient,
+}
+
+impl Modrinth {
+    pub fn new() -> Modrinth {
+        let client = HttpClient::default();
+        Modrinth { api: ModrinthApi::new(client.clone()), client }
+    }
+}
+
+impl Default for Modrinth {
+    fn default() -> Self {
+        Modrinth::new()
+    }
+}
+
+impl ModCatalog for Modrinth {
+    fn versions(&self, project_id: &str, mc_version: &str, loader: &str) -> Result<Vec<ModrinthVersion>, String> {
+        self.api.get_versions(project_id, mc_version, loader).map_err(|e| e.to_string())
+    }
+
+    fn version_by_id(&self, version_id: &str) -> Result<Option<ModrinthVersion>, String> {
+        self.api.get_version_by_id(version_id).map_err(|e| e.to_string())
+    }
+
+    fn title(&self, project_id: &str) -> String {
+        self.api.get_project_title(project_id)
+    }
+
+    fn fetch(&self, file: &ModrinthFile, dest: &Path) -> Result<(), String> {
+        let sha1 = file.hashes.as_ref().map(|h| h.sha1.clone()).filter(|h| !h.is_empty());
+        let options = DownloadOptions { expected_sha1: sha1, expected_size: file.size.max(0) as u64, ..DownloadOptions::default() };
+        download(&self.client, &file.url, dest, &options, &mut |_, _| {}).map_err(|e| e.to_string())
+    }
+}
+
+/// El nombre del loader para Modrinth; `None` si la instancia no tiene (no admite mods).
+pub fn loader_name(loader: ModLoader) -> Option<&'static str> {
+    match loader {
+        ModLoader::Vanilla => None,
+        ModLoader::Fabric => Some("fabric"),
+        ModLoader::Forge => Some("forge"),
+        ModLoader::Quilt => Some("quilt"),
+        ModLoader::NeoForge => Some("neoforge"),
+    }
+}
+
+pub fn load_index(paths: &Paths, instance: &Instance) -> InstalledModsIndex {
+    std::fs::read_to_string(instance.instance_dir(paths).join("mods.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str(text.trim_start_matches('\u{feff}')).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_index(paths: &Paths, instance: &Instance, index: &InstalledModsIndex) -> Result<(), String> {
+    let text = serde_json::to_string_pretty(index).map_err(|e| e.to_string())?;
+    write_all_text(&instance.instance_dir(paths).join("mods.json"), &text).map_err(|e| format!("No se pudo guardar mods.json: {e}"))
+}
+
+/// Saca del índice el mod de ese archivo (con o sin `.disabled`), por ejemplo después de borrarlo.
+pub fn forget(paths: &Paths, instance: &Instance, file_name: &str) {
+    let name = file_name.strip_suffix(".disabled").unwrap_or(file_name);
+    let mut index = load_index(paths, instance);
+    let before = index.mods.len();
+    index.mods.retain(|m| !m.filename.eq_ignore_ascii_case(name));
+    if index.mods.len() != before {
+        let _ = save_index(paths, instance, &index);
+    }
+}
+
+/// Solo letras y números en minúscula: "Fabric API" y "fabric-api" son el mismo mod.
+fn normalize(name: &str) -> String {
+    name.chars().filter(|c| c.is_alphanumeric()).flat_map(|c| c.to_lowercase()).collect()
+}
+
+fn already_installed(index: &InstalledModsIndex, project_id: &str, title: &str) -> bool {
+    let norm = normalize(title);
+    index.mods.iter().any(|m| (m.source == "modrinth" && m.project_id == project_id) || (!norm.is_empty() && normalize(&m.project_title) == norm))
+}
+
+struct Run<'a> {
+    catalog: &'a dyn ModCatalog,
+    mods_dir: std::path::PathBuf,
+    mc_version: String,
+    loader: &'static str,
+    index: InstalledModsIndex,
+    visited: HashSet<String>,
+    installed: Vec<String>,
+    status: &'a mut dyn FnMut(&str),
+}
+
+impl Run<'_> {
+    fn install(&mut self, project_id: &str, title: &str, depth: u32) -> Result<(), String> {
+        if depth > MAX_DEPTH || !self.visited.insert(project_id.to_string()) || already_installed(&self.index, project_id, title) {
+            return Ok(());
+        }
+        (self.status)(&format!("Buscando {title}..."));
+        let versions = self.catalog.versions(project_id, &self.mc_version, self.loader)?;
+        let version = versions.into_iter().next().ok_or_else(|| format!("{title} no tiene una versión para Minecraft {} con {}.", self.mc_version, self.loader))?;
+        let file = version
+            .files
+            .iter()
+            .find(|f| f.primary && f.filename.to_ascii_lowercase().ends_with(".jar"))
+            .or_else(|| version.files.iter().find(|f| f.filename.to_ascii_lowercase().ends_with(".jar")))
+            .ok_or_else(|| format!("{title} no trae un archivo .jar."))?;
+        let dest = self.mods_dir.join(&file.filename);
+        let disabled = self.mods_dir.join(format!("{}.disabled", file.filename));
+        if !dest.exists() && !disabled.exists() {
+            (self.status)(&format!("Descargando {title}..."));
+            self.catalog.fetch(file, &dest).map_err(|e| format!("No se pudo bajar {title}: {e}"))?;
+        }
+        self.index.mods.push(InstalledMod {
+            project_id: project_id.to_string(),
+            project_title: title.to_string(),
+            version_id: version.id.clone(),
+            filename: file.filename.clone(),
+            sha1: file.hashes.as_ref().map(|h| h.sha1.clone()).unwrap_or_default(),
+            ..InstalledMod::default()
+        });
+        self.installed.push(title.to_string());
+        for dep in version.dependencies.iter().filter(|d| d.dependency_type == "required") {
+            let dep_project = match (&dep.project_id, &dep.version_id) {
+                (Some(p), _) => p.clone(),
+                (None, Some(v)) => match self.catalog.version_by_id(v)? {
+                    Some(found) => found.project_id,
+                    None => continue,
+                },
+                _ => continue,
+            };
+            let dep_title = self.catalog.title(&dep_project);
+            self.install(&dep_project, &dep_title, depth + 1)?;
+        }
+        Ok(())
+    }
+}
+
+/// Instala un mod y sus dependencias obligatorias que falten. Devuelve los títulos de lo que se instaló. Si algo falla a la mitad,
+/// lo que ya se bajó queda anotado en `mods.json`.
+pub fn install(catalog: &dyn ModCatalog, paths: &Paths, instance: &Instance, project_id: &str, title: &str, status: &mut dyn FnMut(&str)) -> Result<Vec<String>, String> {
+    let loader = loader_name(instance.loader).ok_or("Esta instancia no tiene Fabric, Forge, Quilt ni NeoForge: no admite mods.")?;
+    let mods_dir = instance.mods_dir(paths);
+    std::fs::create_dir_all(&mods_dir).map_err(|e| format!("No se pudo crear la carpeta de mods: {e}"))?;
+    let mut run = Run { catalog, mods_dir, mc_version: instance.mc_version.clone(), loader, index: load_index(paths, instance), visited: HashSet::new(), installed: Vec::new(), status };
+    let result = run.install(project_id, title, 0);
+    let saved = save_index(paths, instance, &run.index);
+    result?;
+    saved?;
+    Ok(run.installed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::modrinth::ModrinthDependency;
+    use crate::services::test_util::temp_dir;
+    use std::cell::RefCell;
+
+    struct Fake {
+        fetched: RefCell<Vec<String>>,
+    }
+
+    fn version(id: &str, project: &str, deps: Vec<ModrinthDependency>) -> ModrinthVersion {
+        ModrinthVersion {
+            id: id.into(),
+            project_id: project.into(),
+            files: vec![ModrinthFile { url: "u".into(), filename: format!("{project}.jar"), primary: true, hashes: None, size: 1 }],
+            dependencies: deps,
+            ..ModrinthVersion::default()
+        }
+    }
+
+    impl ModCatalog for Fake {
+        fn versions(&self, project: &str, _: &str, _: &str) -> Result<Vec<ModrinthVersion>, String> {
+            match project {
+                "sodium" => Ok(vec![version("v1", "sodium", vec![ModrinthDependency { project_id: Some("fabric-api".into()), version_id: None, dependency_type: "required".into() }, ModrinthDependency { project_id: Some("extra".into()), version_id: None, dependency_type: "optional".into() }])]),
+                "fabric-api" => Ok(vec![version("v2", "fabric-api", vec![])]),
+                _ => Ok(vec![]),
+            }
+        }
+        fn version_by_id(&self, _: &str) -> Result<Option<ModrinthVersion>, String> {
+            Ok(None)
+        }
+        fn title(&self, project: &str) -> String {
+            if project == "fabric-api" { "Fabric API".into() } else { project.into() }
+        }
+        fn fetch(&self, file: &ModrinthFile, dest: &Path) -> Result<(), String> {
+            self.fetched.borrow_mut().push(file.filename.clone());
+            std::fs::write(dest, b"jar").map_err(|e| e.to_string())
+        }
+    }
+
+    #[test]
+    fn instala_con_dependencias_obligatorias_y_no_repite() {
+        let paths = Paths::new(temp_dir("instalador"));
+        let instance = Instance { name: "i".into(), mc_version: "1.21".into(), loader: ModLoader::Fabric, ..Instance::default() };
+        let fake = Fake { fetched: RefCell::new(Vec::new()) };
+        let done = install(&fake, &paths, &instance, "sodium", "Sodium", &mut |_| {}).unwrap();
+        assert_eq!(done, vec!["Sodium", "Fabric API"]);
+        assert_eq!(*fake.fetched.borrow(), vec!["sodium.jar", "fabric-api.jar"]);
+        assert_eq!(load_index(&paths, &instance).mods.len(), 2);
+        // Otra vez: ya está, no baja nada.
+        assert!(install(&fake, &paths, &instance, "sodium", "Sodium", &mut |_| {}).unwrap().is_empty());
+        assert_eq!(fake.fetched.borrow().len(), 2);
+        // Borrar el archivo lo saca del índice.
+        forget(&paths, &instance, "fabric-api.jar.disabled");
+        assert_eq!(load_index(&paths, &instance).mods.len(), 1);
+        // Sin versión compatible, se explica.
+        assert!(install(&fake, &paths, &instance, "nada", "Nada", &mut |_| {}).unwrap_err().contains("no tiene una versión"));
+        // Sin loader no se instala.
+        let vanilla = Instance { loader: ModLoader::Vanilla, ..instance };
+        assert!(install(&fake, &paths, &vanilla, "sodium", "Sodium", &mut |_| {}).is_err());
+    }
+}

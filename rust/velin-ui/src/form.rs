@@ -241,6 +241,11 @@ impl Form {
         self.focus = target;
         self.caret_on = true;
         if let Some(new) = target {
+            if let Control::Text(t) = &mut self.controls[new].1 {
+                t.lit = if self.animate && crate::anim::animations_enabled() { 0.0 } else { 1.0 };
+            }
+        }
+        if let Some(new) = target {
             self.mark_control(new);
         }
     }
@@ -291,6 +296,7 @@ impl Form {
         self.controls.iter().any(|(_, c)| match c {
             Control::Button(b) => b.fade.is_some(),
             Control::Drop(d) => d.open && d.shown < 1.0,
+            Control::Text(t) => t.lit < 1.0,
             _ => false,
         })
     }
@@ -299,6 +305,18 @@ impl Form {
     pub fn tick(&mut self, dt: f32) -> bool {
         let mut changed = Vec::new();
         let mut popups = Vec::new();
+        let mut lit = Vec::new();
+        for (i, (_, control)) in self.controls.iter_mut().enumerate() {
+            if let Control::Text(t) = control {
+                if t.lit < 1.0 {
+                    t.lit = (t.lit + dt / 220.0).min(1.0);
+                    lit.push(i);
+                }
+            }
+        }
+        for i in lit {
+            self.mark_control(i);
+        }
         for (_, control) in self.controls.iter_mut() {
             if let Control::Drop(d) = control {
                 if d.open && d.shown < 1.0 {

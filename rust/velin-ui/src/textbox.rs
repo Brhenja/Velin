@@ -33,6 +33,8 @@ pub struct TextBox {
     pub enabled: bool,
     /// Cuánto del texto quedó oculto a la izquierda (unidades lógicas).
     scroll: f32,
+    /// Cuánto se ve el resaltado del foco (0 a 1); sube de a poco al tocar la caja.
+    pub lit: f32,
 }
 
 // Suma de lo que avanzan las letras: es la posición (desde el inicio del texto) de ese lugar.
@@ -42,7 +44,7 @@ fn prefix_width(text: &mut TextEngine, font: FontId, chars: &[char], upto: usize
 
 impl TextBox {
     pub fn new(rect: Rect, text: &str) -> TextBox {
-        TextBox { rect, editor: TextEditor::new(text), placeholder: String::new(), filter: InputFilter::Any, enabled: true, scroll: 0.0 }
+        TextBox { rect, editor: TextEditor::new(text), placeholder: String::new(), filter: InputFilter::Any, enabled: true, scroll: 0.0, lit: 1.0 }
     }
 
     pub fn text(&self) -> String {
@@ -203,8 +205,13 @@ impl TextBox {
         let scale = canvas.scale();
         let background = if self.enabled { theme.input_bg } else { theme.input_bg.mix(theme.bg, 0.45) };
         canvas.fill_rounded_rect(self.rect, theme.corner(4.0), background);
-        let border = if focused { theme.accent } else { theme.input_text.mix(theme.input_bg, 0.6) };
-        canvas.stroke_rounded_rect(self.rect, theme.corner(4.0), if focused { 2.0 } else { 1.0 }, border);
+        let idle = theme.input_text.mix(theme.input_bg, 0.6);
+        let lit = if focused { self.lit } else { 0.0 };
+        canvas.stroke_rounded_rect(self.rect, theme.corner(4.0), 1.0 + lit, idle.mix(theme.accent, lit));
+        if focused {
+            // Un halo suave hacia adentro que se enciende de a poco (hacia adentro, para no salirse de la zona a redibujar).
+            canvas.stroke_rounded_rect(self.rect.inset(2.0), (theme.corner(4.0) - 2.0).max(0.0), 3.0, theme.accent.with_alpha((70.0 * lit) as u8));
+        }
         if theme.glow && focused {
             // Halo hacia adentro, para no salirse de la zona que se redibuja.
             canvas.stroke_rounded_rect(self.rect.inset(2.0), theme.corner(4.0) - 2.0, 2.0, theme.accent.with_alpha(55));

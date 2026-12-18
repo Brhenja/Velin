@@ -9,11 +9,14 @@ use std::time::{Duration, Instant};
 
 use proto_propio::screen::{Action, MainEvent, MainScreen, MenuAction, Texts, MENU, WINDOW_HEIGHT, WINDOW_WIDTH};
 use proto_propio::accounts_screen::{AccountsEvent, AccountsScreen, ACCOUNTS_SIZE};
+use proto_propio::mod_search_screen::{ModSearchScreen, SearchEvent, SEARCH_SIZE};
 use proto_propio::mods_screen::{ModsEvent, ModsScreen, MODS_SIZE};
+use velin_core::services::mod_installer::{self, Modrinth};
 use velin_core::services::mods;
 use proto_propio::dialogs::{DialogEvent, DialogScreen};
 use proto_propio::settings_screen::{SettingsEvent, SettingsScreen, SETTINGS_HEIGHT};
 use velin_core::services::sound::{self, ClickPlayer};
+use velin_core::models::modrinth::ModrinthSearchHit;
 use velin_core::models::{Account, AppSettings, Instance, ThemeDefinition};
 use velin_core::services::account_manager::{default_after_adding, AccountManager};
 use velin_core::services::cancel::CancelToken;
@@ -183,6 +186,12 @@ enum UserEvent {
     Duplicated(Result<String, String>),
     /// Se cerró el diálogo de elegir sonido (`None` = se canceló).
     SoundChosen(Option<String>),
+    /// Llegaron los resultados de la búsqueda de mods.
+    ModSearchDone(Result<Vec<ModrinthSearchHit>, String>),
+    /// Un aviso de cómo va la instalación de un mod.
+    ModStatus(String),
+    /// Terminó la instalación: los títulos de lo que se instaló.
+    ModInstalled(Result<Vec<String>, String>),
     /// Se cerró el diálogo de agregar un mod.
     ModChosen(Option<String>),
 }
@@ -408,6 +417,7 @@ enum ChildKind {
     Settings(SettingsScreen),
     Accounts(AccountsScreen),
     Mods(ModsScreen),
+    ModSearch(ModSearchScreen),
     Dialog(DialogScreen),
 }
 
@@ -417,6 +427,7 @@ impl ChildKind {
             ChildKind::Settings(s) => s.animating(),
             ChildKind::Accounts(a) => a.animating(),
             ChildKind::Mods(a) => a.animating(),
+            ChildKind::ModSearch(a) => a.animating(),
             ChildKind::Dialog(d) => d.animating(),
         }
     }
@@ -432,6 +443,9 @@ impl ChildKind {
             ChildKind::Mods(a) => {
                 a.tick(dt);
             }
+            ChildKind::ModSearch(a) => {
+                a.tick(dt);
+            }
             ChildKind::Dialog(d) => {
                 d.tick(dt);
             }
@@ -443,6 +457,7 @@ enum ChildEvent {
     Settings(SettingsEvent),
     Accounts(AccountsEvent),
     Mods(ModsEvent),
+    ModSearch(SearchEvent),
     Dialog(DialogEvent),
 }
 
@@ -457,6 +472,8 @@ enum Pending {
     Settings,
     Accounts,
     Mods,
+    /// Buscar mods para la instancia de ese nombre.
+    ModSearch(String),
     Dialog(DialogScreen),
 }
 
@@ -466,6 +483,7 @@ impl ChildKind {
             ChildKind::Settings(_) => (WINDOW_WIDTH, SETTINGS_HEIGHT),
             ChildKind::Accounts(_) => ACCOUNTS_SIZE,
             ChildKind::Mods(_) => MODS_SIZE,
+            ChildKind::ModSearch(_) => SEARCH_SIZE,
             ChildKind::Dialog(d) => d.size(),
         }
     }
@@ -475,6 +493,7 @@ impl ChildKind {
             ChildKind::Settings(s) => s.has_damage(),
             ChildKind::Accounts(a) => a.has_damage(),
             ChildKind::Mods(a) => a.has_damage(),
+            ChildKind::ModSearch(a) => a.has_damage(),
             ChildKind::Dialog(d) => d.has_damage(),
         }
     }
@@ -484,6 +503,7 @@ impl ChildKind {
             ChildKind::Settings(s) => s.take_damage(),
             ChildKind::Accounts(a) => a.take_damage(),
             ChildKind::Mods(a) => a.take_damage(),
+            ChildKind::ModSearch(a) => a.take_damage(),
             ChildKind::Dialog(d) => d.take_damage(),
         }
     }
@@ -493,6 +513,7 @@ impl ChildKind {
             ChildKind::Settings(s) => s.draw(canvas, text, fonts, region),
             ChildKind::Accounts(a) => a.draw(canvas, text, fonts, region),
             ChildKind::Mods(a) => a.draw(canvas, text, fonts, region),
+            ChildKind::ModSearch(a) => a.draw(canvas, text, fonts, region),
             ChildKind::Dialog(d) => d.draw(canvas, text, fonts, region),
         }
     }
@@ -502,6 +523,7 @@ impl ChildKind {
             ChildKind::Settings(s) => s.mouse_move(ctx, x, y),
             ChildKind::Accounts(a) => a.mouse_move(ctx, x, y),
             ChildKind::Mods(a) => a.mouse_move(ctx, x, y),
+            ChildKind::ModSearch(a) => a.mouse_move(ctx, x, y),
             ChildKind::Dialog(d) => d.mouse_move(ctx, x, y),
         }
     }
@@ -511,6 +533,7 @@ impl ChildKind {
             ChildKind::Settings(s) => s.mouse_leave(ctx),
             ChildKind::Accounts(a) => a.mouse_leave(ctx),
             ChildKind::Mods(a) => a.mouse_leave(ctx),
+            ChildKind::ModSearch(a) => a.mouse_leave(ctx),
             ChildKind::Dialog(d) => d.mouse_leave(ctx),
         }
     }
@@ -520,6 +543,7 @@ impl ChildKind {
             ChildKind::Settings(s) => s.mouse_down(ctx, x, y, mods, now).into_iter().map(ChildEvent::Settings).collect(),
             ChildKind::Accounts(a) => a.mouse_down(ctx, x, y, mods, now).into_iter().map(ChildEvent::Accounts).collect(),
             ChildKind::Mods(a) => a.mouse_down(ctx, x, y, mods, now).into_iter().map(ChildEvent::Mods).collect(),
+            ChildKind::ModSearch(a) => a.mouse_down(ctx, x, y, mods, now).into_iter().map(ChildEvent::ModSearch).collect(),
             ChildKind::Dialog(d) => d.mouse_down(ctx, x, y, mods, now).into_iter().map(ChildEvent::Dialog).collect(),
         }
     }
@@ -529,6 +553,7 @@ impl ChildKind {
             ChildKind::Settings(s) => s.mouse_up(x, y).into_iter().map(ChildEvent::Settings).collect(),
             ChildKind::Accounts(a) => a.mouse_up(x, y).into_iter().map(ChildEvent::Accounts).collect(),
             ChildKind::Mods(a) => a.mouse_up(x, y).into_iter().map(ChildEvent::Mods).collect(),
+            ChildKind::ModSearch(a) => a.mouse_up(x, y).into_iter().map(ChildEvent::ModSearch).collect(),
             ChildKind::Dialog(d) => d.mouse_up(x, y).into_iter().map(ChildEvent::Dialog).collect(),
         }
     }
@@ -538,6 +563,7 @@ impl ChildKind {
             ChildKind::Settings(s) => s.wheel(x, y, lines),
             ChildKind::Accounts(a) => a.wheel(x, y, lines),
             ChildKind::Mods(a) => a.wheel(x, y, lines),
+            ChildKind::ModSearch(a) => a.wheel(x, y, lines),
             ChildKind::Dialog(d) => d.wheel(x, y, lines),
         }
     }
@@ -547,6 +573,7 @@ impl ChildKind {
             ChildKind::Settings(s) => s.key(ctx, key, mods).into_iter().map(ChildEvent::Settings).collect(),
             ChildKind::Accounts(a) => a.key(ctx, key, mods).into_iter().map(ChildEvent::Accounts).collect(),
             ChildKind::Mods(a) => a.key(ctx, key, mods).into_iter().map(ChildEvent::Mods).collect(),
+            ChildKind::ModSearch(a) => a.key(ctx, key, mods).into_iter().map(ChildEvent::ModSearch).collect(),
             ChildKind::Dialog(d) => d.key(ctx, key, mods).into_iter().map(ChildEvent::Dialog).collect(),
         }
     }
@@ -556,6 +583,7 @@ impl ChildKind {
             ChildKind::Settings(s) => s.tick_caret(),
             ChildKind::Accounts(a) => a.tick_caret(),
             ChildKind::Mods(a) => { let _ = a; false },
+            ChildKind::ModSearch(a) => a.tick_caret(),
             ChildKind::Dialog(d) => d.tick_caret(),
         }
     }
@@ -565,6 +593,7 @@ impl ChildKind {
             ChildKind::Settings(s) => s.wants_blink(),
             ChildKind::Accounts(a) => a.wants_blink(),
             ChildKind::Mods(a) => { let _ = a; false },
+            ChildKind::ModSearch(a) => a.wants_blink(),
             ChildKind::Dialog(d) => d.wants_blink(),
         }
     }
@@ -574,6 +603,7 @@ impl ChildKind {
             ChildKind::Settings(s) => s.wants_text_cursor(x, y),
             ChildKind::Accounts(a) => a.wants_text_cursor(x, y),
             ChildKind::Mods(a) => { let _ = (a, x, y); false },
+            ChildKind::ModSearch(a) => a.wants_text_cursor(x, y),
             ChildKind::Dialog(d) => d.wants_text_cursor(x, y),
         }
     }
@@ -655,6 +685,8 @@ struct App {
     choosing_sound: bool,
     /// Cuándo toca el próximo cuadro y cuándo fue el anterior (solo mientras algo se anima).
     frame: Option<(Instant, Instant)>,
+    /// Se está instalando un mod en otro hilo.
+    installing: bool,
 }
 
 impl App {
@@ -708,6 +740,7 @@ impl App {
             click,
             choosing_sound: false,
             frame: None,
+            installing: false,
         };
         let group = app.app_settings.group_filter.clone();
         app.reload_instances(None, Some(group));
@@ -901,6 +934,41 @@ impl App {
                             Err(e) => s.set_message(&e),
                         }
                     }
+                }
+            }
+            UserEvent::ModSearchDone(result) => {
+                if let Some(s) = self.search_window() {
+                    s.set_busy(false);
+                    match result {
+                        Ok(hits) if hits.is_empty() => {
+                            s.set_results(Vec::new());
+                            s.set_message("No se encontró nada para esa búsqueda.");
+                        }
+                        Ok(hits) => {
+                            s.set_results(hits);
+                            s.set_message("");
+                        }
+                        Err(e) => s.set_message(&e),
+                    }
+                }
+            }
+            UserEvent::ModStatus(text) => {
+                if let Some(s) = self.search_window() {
+                    s.set_message(&text);
+                }
+            }
+            UserEvent::ModInstalled(result) => {
+                self.installing = false;
+                if let Some(s) = self.search_window() {
+                    s.set_busy(false);
+                    match &result {
+                        Ok(done) if done.is_empty() => s.set_message("Ese mod ya estaba instalado."),
+                        Ok(done) => s.set_message(&format!("Instalado: {}.", done.join(", "))),
+                        Err(e) => s.set_message(e),
+                    }
+                }
+                if let Some((dir, s)) = self.mods_window() {
+                    s.set_mods(mods::list(&dir), None);
                 }
             }
             UserEvent::ModChosen(path) => {
@@ -1335,6 +1403,10 @@ impl App {
                     let list = mods::list(&instance.mods_dir(&self.paths));
                     (ChildKind::Mods(ModsScreen::new(self.ui_theme.clone(), &self.loc, &instance.name, list)), title)
                 }
+                Pending::ModSearch(name) => {
+                    let screen = ModSearchScreen::new(self.ui_theme.clone(), &self.loc, &name);
+                    (ChildKind::ModSearch(screen), format!("Modrinth · {name}"))
+                }
                 Pending::Dialog(d) => (ChildKind::Dialog(d), "Velin".to_string()),
             };
             self.open_child(event_loop, kind, &title);
@@ -1686,8 +1758,78 @@ impl App {
         Some((dir, screen))
     }
 
+    fn search_window(&mut self) -> Option<&mut ModSearchScreen> {
+        self.children.iter_mut().find_map(|c| if let ChildKind::ModSearch(s) = &mut c.kind { Some(s) } else { None })
+    }
+
+    fn mods_instance(&self) -> Option<Instance> {
+        let name = self.children.iter().find_map(|c| if let ChildKind::Mods(s) = &c.kind { Some(s.instance.clone()) } else { None })?;
+        self.all_instances.iter().find(|i| i.name == name).cloned()
+    }
+
+    fn handle_search_event(&mut self, id: WindowId, event: SearchEvent) {
+        match event {
+            SearchEvent::DragWindow => self.drag_child(id),
+            SearchEvent::Minimize => self.minimize_all(),
+            SearchEvent::Close => self.close_child(id),
+            SearchEvent::Search(query) => {
+                let Some(instance) = self.search_window().map(|s| s.instance.clone()).and_then(|n| self.all_instances.iter().find(|i| i.name == n).cloned()) else {
+                    return;
+                };
+                let Some(loader) = mod_installer::loader_name(instance.loader) else {
+                    if let Some(s) = self.search_window() {
+                        s.set_message("Esta instancia no tiene Fabric, Forge, Quilt ni NeoForge: no admite mods.");
+                    }
+                    return;
+                };
+                if let Some(s) = self.search_window() {
+                    s.set_busy(true);
+                    s.set_message("Buscando...");
+                }
+                let proxy = Mutex::new(self.proxy.clone());
+                std::thread::spawn(move || {
+                    let api = Modrinth::new().api;
+                    let sort = if query.is_empty() { "downloads" } else { "relevance" };
+                    let result = api.search_page(&query, "mod", Some(&instance.mc_version), Some(loader), 0, 30, sort, None).map(|r| r.hits).map_err(|e| format!("No se pudo buscar: {e}"));
+                    if let Ok(p) = proxy.lock() {
+                        let _ = p.send_event(UserEvent::ModSearchDone(result));
+                    }
+                });
+            }
+            SearchEvent::Install { project_id, title } => {
+                if self.installing {
+                    return;
+                }
+                let Some(instance) = self.search_window().map(|s| s.instance.clone()).and_then(|n| self.all_instances.iter().find(|i| i.name == n).cloned()) else {
+                    return;
+                };
+                self.installing = true;
+                if let Some(s) = self.search_window() {
+                    s.set_busy(true);
+                }
+                let (paths, proxy) = (self.paths.clone(), Mutex::new(self.proxy.clone()));
+                std::thread::spawn(move || {
+                    let send = |event: UserEvent| {
+                        if let Ok(p) = proxy.lock() {
+                            let _ = p.send_event(event);
+                        }
+                    };
+                    let result = mod_installer::install(&Modrinth::new(), &paths, &instance, &project_id, &title, &mut |s| send(UserEvent::ModStatus(s.to_string())));
+                    send(UserEvent::ModInstalled(result));
+                });
+            }
+        }
+    }
+
     fn handle_mods_event(&mut self, id: WindowId, event: ModsEvent) {
         match event {
+            ModsEvent::Browse => {
+                if self.search_window().is_none() {
+                    if let Some(name) = self.mods_instance().map(|i| i.name) {
+                        self.pending.push(Pending::ModSearch(name));
+                    }
+                }
+            }
             ModsEvent::DragWindow => self.drag_child(id),
             ModsEvent::Minimize => self.minimize_all(),
             ModsEvent::Close => self.close_child(id),
@@ -1704,9 +1846,13 @@ impl App {
                 }
             }
             ModsEvent::Delete(file) => {
+                let (instance, paths) = (self.mods_instance(), self.paths.clone());
                 if let Some((dir, s)) = self.mods_window() {
                     match mods::remove(&dir, &file) {
                         Ok(()) => {
+                            if let Some(instance) = &instance {
+                                mod_installer::forget(&paths, instance, &file);
+                            }
                             s.set_mods(mods::list(&dir), None);
                             s.set_message("");
                         }
@@ -1790,6 +1936,7 @@ impl App {
                 ChildEvent::Settings(e) => self.handle_settings_events(id, vec![e]),
                 ChildEvent::Accounts(e) => self.handle_accounts_events(id, vec![e]),
                 ChildEvent::Mods(e) => self.handle_mods_event(id, e),
+                ChildEvent::ModSearch(e) => self.handle_search_event(id, e),
                 ChildEvent::Dialog(e) => self.handle_dialog_events(id, vec![e]),
             }
         }

@@ -15,6 +15,7 @@ const ID_DELETE: &str = "delete";
 const ID_ADD: &str = "add";
 const ID_FOLDER: &str = "folder";
 const ID_CLOSE: &str = "close";
+const ID_BROWSE: &str = "browse";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ModsEvent {
@@ -25,6 +26,8 @@ pub enum ModsEvent {
     Delete(String),
     Add,
     OpenFolder,
+    /// Abrir la búsqueda en Modrinth.
+    Browse,
 }
 
 pub struct ModsScreen {
@@ -61,7 +64,8 @@ impl ModsScreen {
         form.add(ID_TOGGLE, button(r(12.0, 316.0, 150.0, 32.0), &loc.t("btn_toggle_mod")));
         form.add(ID_DELETE, button(r(168.0, 316.0, 120.0, 32.0), &delete_label));
         form.add(ID_ADD, button(r(294.0, 316.0, 174.0, 32.0), &loc.t("btn_add_file")));
-        form.add(ID_FOLDER, button(r(12.0, 354.0, 456.0, 32.0), &loc.t("btn_open_folder")));
+        form.add(ID_FOLDER, button(r(12.0, 354.0, 222.0, 32.0), &loc.t("btn_open_folder")));
+        form.add(ID_BROWSE, button(r(240.0, 354.0, 228.0, 32.0), "Modrinth..."));
         form.add(ID_CLOSE, button(r(358.0, 392.0, 110.0, 30.0), &loc.t("btn_close")));
         let title = format!("Mods · {instance}");
         let mut screen = ModsScreen {
@@ -165,6 +169,7 @@ impl ModsScreen {
                 }
                 (ID_ADD, _) => out.push(ModsEvent::Add),
                 (ID_FOLDER, _) => out.push(ModsEvent::OpenFolder),
+                (ID_BROWSE, _) => out.push(ModsEvent::Browse),
                 (ID_CLOSE, _) => out.push(ModsEvent::Close),
                 _ => {}
             }

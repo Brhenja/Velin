@@ -3,6 +3,7 @@
 
 pub mod accounts_screen;
 pub mod dialogs;
+pub mod mod_search_screen;
 pub mod mods_screen;
 pub mod screen;
 pub mod settings_screen;
