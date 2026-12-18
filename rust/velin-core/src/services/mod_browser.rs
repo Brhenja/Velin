@@ -80,7 +80,7 @@ pub fn search(request: &SearchRequest, cf_key: &str) -> Result<SearchPage, Strin
             let sort = [1, 6, 11, 3][request.sort.min(3)];
             let category = request.category.parse::<i32>().unwrap_or(0);
             let (mods, total) = cf.api.search_page(6, &request.query, version, loader, offset, PAGE_SIZE, sort, category).map_err(|e| format!("No se pudo buscar: {e}"))?;
-            let items = mods
+            let items: Vec<ContentProject> = mods
                 .into_iter()
                 .map(|m| ContentProject {
                     source: ContentSource::CurseForge,
@@ -92,9 +92,19 @@ pub fn search(request: &SearchRequest, cf_key: &str) -> Result<SearchPage, Strin
                     url: m.links.map(|l| l.website_url).unwrap_or_default(),
                 })
                 .collect();
-            Ok(SearchPage { items, total: i64::from(total) })
+            Ok(SearchPage { total: corrected_total(i64::from(total), offset, &items), items })
         }
     }
+}
+
+/// CurseForge solo deja pedir hasta el resultado 10000; y si no informa bien el total, una página llena hace pensar que hay otra.
+fn corrected_total(reported: i64, offset: i32, items: &[ContentProject]) -> i64 {
+    let seen = i64::from(offset) + items.len() as i64;
+    let mut total = reported.max(seen);
+    if reported <= seen && items.len() == PAGE_SIZE as usize {
+        total = seen + 1;
+    }
+    total.min(9_990)
 }
 
 /// Las categorías de mods de la fuente: (identificador, nombre para mostrar).
@@ -120,7 +130,7 @@ pub fn categories(source: ContentSource, cf_key: &str) -> Result<Vec<(String, St
                 .as_array()
                 .into_iter()
                 .flatten()
-                .filter(|c| c["classId"] == 6 && c["isClass"] != true)
+                .filter(|c| c["classId"] == 6 && c["parentCategoryId"] == 6 && c["isClass"] != true)
                 .filter_map(|c| Some((c["id"].as_i64()?.to_string(), c["name"].as_str()?.to_string())))
                 .collect();
             found.sort_by(|a, b| a.1.cmp(&b.1));
@@ -179,6 +189,16 @@ pub fn versions(source: ContentSource, project_id: &str, instance: &Instance, cf
 mod tests {
     use super::*;
     use crate::models::instance::ModLoader;
+
+    #[test]
+    fn el_total_de_curseforge_se_corrige() {
+        let page = |n: usize| (0..n).map(|i| ContentProject { source: ContentSource::CurseForge, id: i.to_string(), title: String::new(), author: String::new(), description: String::new(), downloads: 0, url: String::new() }).collect::<Vec<_>>();
+        assert_eq!(corrected_total(500, 0, &page(30)), 500);
+        // No informó el total pero la página vino llena: hay otra.
+        assert_eq!(corrected_total(0, 0, &page(30)), 31);
+        assert_eq!(corrected_total(0, 30, &page(12)), 42);
+        assert_eq!(corrected_total(2_000_000, 0, &page(30)), 9_990);
+    }
 
     #[test]
     fn el_filtro_inicial_sale_de_la_instancia() {

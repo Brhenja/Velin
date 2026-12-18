@@ -1025,8 +1025,15 @@ impl App {
                 self.handle_mods_event_any(ModsEvent::Search(request));
             }
             UserEvent::ModCategories(result) => {
-                if let (Ok(list), Some((_, s))) = (result, self.mods_window()) {
-                    s.set_categories(list);
+                if let Some((_, s)) = self.mods_window() {
+                    match result {
+                        Ok(list) => s.set_categories(list),
+                        // Sin categorías (por ejemplo, sin clave de CurseForge) no se dejan las de la otra fuente.
+                        Err(e) => {
+                            s.set_categories(Vec::new());
+                            s.set_message(&e);
+                        }
+                    }
                 }
             }
             UserEvent::ModVersions(result) => {

@@ -388,6 +388,8 @@ impl ModsScreen {
                 // Al cambiar la fuente se piden sus categorías y se vuelve a buscar, como en el C#.
                 FormEvent::Changed(id) if id == ID_SOURCE => {
                     if !self.busy {
+                        // Las categorías de la otra fuente no sirven: se vacían hasta que lleguen las nuevas.
+                        self.set_categories(Vec::new());
                         out.push(ModsEvent::LoadCategories(self.source()));
                         out.push(ModsEvent::Search(self.request(0)));
                     }

@@ -1,4 +1,13 @@
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
+
+/// CurseForge a veces manda `null` en textos: se toma como vacío en vez de fallar toda la lectura.
+fn null_as_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de> + Default,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CfListResponse<T> {
@@ -27,23 +36,28 @@ pub struct CfItemResponse<T> {
 #[serde(default, rename_all = "camelCase")]
 pub struct CfMod {
     pub id: i32,
+    #[serde(deserialize_with = "null_as_default")]
     pub name: String,
+    #[serde(deserialize_with = "null_as_default")]
     pub summary: String,
     pub class_id: i32,
     pub download_count: f64,
     pub links: Option<CfLinks>,
+    #[serde(deserialize_with = "null_as_default")]
     pub authors: Vec<CfAuthor>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct CfLinks {
+    #[serde(deserialize_with = "null_as_default")]
     pub website_url: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CfAuthor {
+    #[serde(deserialize_with = "null_as_default")]
     pub name: String,
 }
 
@@ -52,17 +66,23 @@ pub struct CfAuthor {
 pub struct CfFile {
     pub id: i32,
     pub mod_id: i32,
+    #[serde(deserialize_with = "null_as_default")]
     pub display_name: String,
+    #[serde(deserialize_with = "null_as_default")]
     pub file_name: String,
     /// 1 release, 2 beta, 3 alpha.
     pub release_type: i32,
     /// Fecha ISO como texto (no hace falta una librería de fechas).
+    #[serde(deserialize_with = "null_as_default")]
     pub file_date: String,
     pub file_length: i64,
     /// null si el autor no permite apps de terceros.
     pub download_url: Option<String>,
+    #[serde(deserialize_with = "null_as_default")]
     pub game_versions: Vec<String>,
+    #[serde(deserialize_with = "null_as_default")]
     pub hashes: Vec<CfHash>,
+    #[serde(deserialize_with = "null_as_default")]
     pub dependencies: Vec<CfDependency>,
 }
 
@@ -77,6 +97,7 @@ pub struct CfDependency {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CfHash {
+    #[serde(deserialize_with = "null_as_default")]
     pub value: String,
     /// 1 = SHA1, 2 = MD5.
     pub algo: i32,
@@ -131,5 +152,16 @@ mod tests {
         assert_eq!(r.data.as_deref(), Some("https://edge.forgecdn.net/x.jar"));
         let vacio: CfItemResponse<String> = serde_json::from_str(r#"{"data":null}"#).unwrap();
         assert!(vacio.data.is_none());
+    }
+
+    #[test]
+    fn lee_una_busqueda_con_nulls_y_con_el_total() {
+        let json = r#"{"data":[{"id":1,"name":"Lithium","summary":null,"classId":6,"downloadCount":1.5e8,"links":{"websiteUrl":null},"authors":[{"name":"jellysquid3"}]},
+            {"id":2,"name":null,"authors":null}],
+            "pagination":{"index":30,"pageSize":30,"resultCount":2,"totalCount":4321}}"#;
+        let parsed: CfListResponse<CfMod> = serde_json::from_str(json).unwrap();
+        assert_eq!((parsed.data.len(), parsed.pagination.unwrap().total_count), (2, 4321));
+        assert_eq!(parsed.data[0].authors[0].name, "jellysquid3");
+        assert_eq!(parsed.data[1].name, "");
     }
 }
