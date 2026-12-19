@@ -39,6 +39,11 @@ pub struct SearchPage {
     pub total: i64,
 }
 
+/// Un pedido sin instancia (para los modpacks): los más descargados, de cualquier versión.
+pub fn default_request_any(source: ContentSource, kind: ContentType) -> SearchRequest {
+    SearchRequest { source, kind, query: String::new(), sort: 1, category: String::new(), mc_version: String::new(), loader: 0, page: 0 }
+}
+
 /// El filtro inicial de una instancia: su versión de Minecraft y su loader.
 pub fn default_request(source: ContentSource, instance: &Instance) -> SearchRequest {
     let loader = loader_name(instance.loader).and_then(|l| LOADERS.iter().position(|x| *x == l)).unwrap_or(0);
@@ -188,6 +193,22 @@ impl VersionChoice {
                 format!("{name}  ·  {}  ·  {}  ·  {}", v.game_versions.first().map_or("", |g| g.as_str()), v.loaders.join("/"), v.date_published.get(..10).unwrap_or(""))
             }
             VersionChoice::CurseForge(f) => format!("{}  ·  {}  ·  {}", f.display_name, f.game_versions.iter().find(|g| g.starts_with(|c: char| c.is_ascii_digit())).map_or("", |g| g.as_str()), f.file_date.get(..10).unwrap_or("")),
+        }
+    }
+}
+
+/// Las versiones de un modpack (todas: cada una trae su propia versión de Minecraft), las más nuevas primero.
+pub fn pack_versions(source: ContentSource, project_id: &str, cf_key: &str) -> Result<Vec<VersionChoice>, String> {
+    match source {
+        ContentSource::Modrinth => {
+            let found = Modrinth::new().api.get_project_versions(project_id, None).map_err(|e| e.to_string())?;
+            Ok(found.into_iter().filter(|v| v.files.iter().any(|f| f.filename.ends_with(".mrpack"))).map(VersionChoice::Modrinth).collect())
+        }
+        ContentSource::CurseForge => {
+            let id = project_id.parse::<i32>().map_err(|_| "Número de modpack inválido.".to_string())?;
+            let mut files = CurseForge::new(cf_key)?.api.get_files(id, None, 0).map_err(|e| e.to_string())?;
+            files.sort_by(|a, b| b.file_date.cmp(&a.file_date));
+            Ok(files.into_iter().map(VersionChoice::CurseForge).collect())
         }
     }
 }

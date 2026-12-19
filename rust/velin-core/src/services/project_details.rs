@@ -52,12 +52,12 @@ pub fn parse_modrinth(json: &str, fallback_author: &str) -> Result<ProjectDetail
         links: Vec::new(),
         ..ProjectDetails::default()
     };
-    d.icon = ["raw_icon_url", "icon_url"].iter().map(|k| text(&r, k)).filter(|u| is_safe_url(u)).collect();
+    d.icon = ["icon_url", "raw_icon_url"].iter().map(|k| text(&r, k)).filter(|u| is_safe_url(u)).collect();
     d.gallery = r["gallery"]
         .as_array()
         .into_iter()
         .flatten()
-        .map(|g| ["raw_url", "url"].iter().map(|k| text(g, k)).filter(|u| is_safe_url(u)).collect::<Vec<String>>())
+        .map(|g| ["url", "raw_url"].iter().map(|k| text(g, k)).filter(|u| is_safe_url(u)).collect::<Vec<String>>())
         .filter(|urls| !urls.is_empty())
         .collect();
     let slug = text(&r, "slug");
@@ -132,7 +132,7 @@ mod tests {
         let d = parse_modrinth(json, "jelly").unwrap();
         assert_eq!((d.title.as_str(), d.author.as_str(), d.downloads), ("Sodium", "jelly", 42));
         assert!(d.body.starts_with("Hola"));
-        assert_eq!((d.icon.len(), d.gallery.len(), d.icon[0].as_str()), (2, 1, "https://cdn/a.png"));
+        assert_eq!((d.icon.len(), d.gallery.len(), d.icon[0].as_str()), (2, 1, "https://cdn/a.webp"));
         assert_eq!(d.links.iter().map(|l| l.label.as_str()).collect::<Vec<_>>(), vec!["Modrinth", "Código fuente"]);
     }
 

@@ -466,6 +466,5 @@
   "help_flags": "Options Java pour un jeu plus fluide.",
   "help_proxy": "Seulement si votre réseau l’exige. Format : serveur:port.",
   "help_cache": "Supprime les téléchargements temporaires ; les mondes restent.",
-  "chk_animations": "Animations",
-  "content_hint": "Mods, textures, shaders, etc."
+  "chk_animations": "Animations"
 }

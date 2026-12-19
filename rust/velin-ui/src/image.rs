@@ -25,6 +25,25 @@ impl RgbaImage {
     /// Decodifica un PNG o un JPEG (se reconoce por los primeros bytes) y la achica si pasa de `max_side`, para no gastar memoria.
     /// `None` si el formato no se conoce (por ejemplo WebP) o el archivo está dañado.
     pub fn decode(bytes: &[u8], max_side: usize) -> Option<RgbaImage> {
+        Self::try_decode(bytes, max_side).ok()
+    }
+
+    /// Como `decode`, pero explica por qué falló.
+    pub fn try_decode(bytes: &[u8], max_side: usize) -> Result<RgbaImage, String> {
+        let kind = if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
+            "PNG"
+        } else if bytes.starts_with(&[0xFF, 0xD8]) {
+            "JPEG"
+        } else if bytes.len() > 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+            "WebP"
+        } else {
+            let start: String = bytes.iter().take(4).map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(" ");
+            return Err(format!("formato no reconocido ({start})"));
+        };
+        Self::decode_known(bytes, max_side).ok_or_else(|| format!("no se pudo leer el {kind}"))
+    }
+
+    fn decode_known(bytes: &[u8], max_side: usize) -> Option<RgbaImage> {
         let image = if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
             Self::decode_png(bytes)?
         } else if bytes.starts_with(&[0xFF, 0xD8]) {
@@ -38,7 +57,8 @@ impl RgbaImage {
     }
 
     fn decode_png(bytes: &[u8]) -> Option<RgbaImage> {
-        let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+        // El tope de memoria por defecto (64 MB) rechaza capturas grandes; acá alcanza con 512 MB.
+        let mut decoder = png::Decoder::new_with_limits(std::io::Cursor::new(bytes), png::Limits { bytes: 512 * 1024 * 1024 });
         decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
         let mut reader = decoder.read_info().ok()?;
         let mut buffer = vec![0; reader.output_buffer_size()];

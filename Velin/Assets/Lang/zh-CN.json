@@ -466,6 +466,5 @@
   "help_flags": "让游戏更流畅的 Java 参数。",
   "help_proxy": "仅在网络需要时填写。格式：服务器:端口",
   "help_cache": "删除临时下载文件，不影响世界和实例。",
-  "chk_animations": "动画效果",
-  "content_hint": "模组、材质、光影等"
+  "chk_animations": "动画效果"
 }

@@ -24,6 +24,13 @@ pub enum DetailsEvent {
     LoadImage(ImageSlot, Vec<String>),
 }
 
+/// En qué está una imagen de la galería.
+enum Pic {
+    Loading,
+    Ready(Img),
+    Failed(String),
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ImageSlot {
     Icon,
@@ -42,8 +49,8 @@ pub struct DetailsScreen {
     source_name: &'static str,
     icon: Option<Img>,
     gallery_urls: Vec<Vec<String>>,
-    /// Por imagen de la galería: `None` = todavía no se pidió, `Some(None)` = no se pudo, `Some(Some)` = lista.
-    gallery_images: Vec<Option<Option<Img>>>,
+    /// Por imagen de la galería: `None` = todavía no se pidió.
+    gallery_images: Vec<Option<Pic>>,
     shown: usize,
     loading_text: String,
     header_title: String,
@@ -119,7 +126,7 @@ impl DetailsScreen {
         self.build_links(details, loc);
         let text = if details.body.trim().is_empty() { if details.summary.is_empty() { self.no_description.clone() } else { details.summary.clone() } } else { details.body.clone() };
         self.gallery_urls = details.gallery.clone();
-        self.gallery_images = vec![None; self.gallery_urls.len()];
+        self.gallery_images = (0..self.gallery_urls.len()).map(|_| None).collect();
         self.shown = 0;
         self.layout_gallery();
         let mut list = ListView::new(self.body.rect, wrap(&text, WRAP_CHARS));
@@ -160,17 +167,20 @@ impl DetailsScreen {
         if slot.is_some() {
             return None;
         }
-        *slot = Some(None);
+        *slot = Some(Pic::Loading);
         Some(DetailsEvent::LoadImage(ImageSlot::Gallery(index), self.gallery_urls[index].clone()))
     }
 
     /// Llegó (o falló) una imagen.
-    pub fn set_image(&mut self, slot: ImageSlot, image: Option<Img>) {
+    pub fn set_image(&mut self, slot: ImageSlot, image: Result<Img, String>) {
         match slot {
-            ImageSlot::Icon => self.icon = image,
+            ImageSlot::Icon => self.icon = image.ok(),
             ImageSlot::Gallery(i) => {
                 if let Some(entry) = self.gallery_images.get_mut(i) {
-                    *entry = Some(image);
+                    *entry = Some(match image {
+                        Ok(img) => Pic::Ready(img),
+                        Err(reason) => Pic::Failed(reason),
+                    });
                 }
             }
         }
@@ -323,17 +333,18 @@ impl DetailsScreen {
                 let area = self.gallery_rect();
                 canvas.fill_rect(area, theme.panel);
                 match self.gallery_images.get(self.shown) {
-                    Some(Some(Some(image))) => {
+                    Some(Some(Pic::Ready(image))) => {
                         // Entera y sin deformarse, centrada.
                         let scale = (area.w / image.width as f32).min(area.h / image.height as f32);
                         let (w, h) = (image.width as f32 * scale, image.height as f32 * scale);
                         canvas.draw_image(image, Rect::new(area.x + (area.w - w) / 2.0, area.y + (area.h - h) / 2.0, w, h));
                     }
-                    Some(Some(None)) => {
-                        text.draw(canvas, fonts.plain, "No se pudo cargar esta imagen.", area.x + 12.0, area.y + 12.0, 12.0, theme.text);
+                    Some(Some(Pic::Failed(reason))) => {
+                        let line = text.ellipsize(fonts.plain, &format!("No se pudo cargar esta imagen: {reason}"), 12.0, canvas.scale(), area.w - 24.0);
+                        text.draw(canvas, fonts.plain, &line, area.x + 12.0, area.y + 12.0, 12.0, theme.text);
                     }
-                    None => {}
-                    Some(None) => {
+                    Some(None) | None => {}
+                    Some(Some(Pic::Loading)) => {
                         let at = Rect::new(area.x + 12.0, area.y + 12.0, 300.0, 20.0);
                         text.draw(canvas, fonts.plain, &self.loading_text, at.x, at.y, 12.0, theme.text);
                     }

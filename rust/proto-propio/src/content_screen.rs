@@ -23,6 +23,7 @@ const ID_PREV: &str = "prev";
 const ID_NEXT: &str = "next";
 const ID_INSTALL: &str = "install";
 const ID_DETAILS: &str = "details";
+const ID_VERSION: &str = "version";
 const ID_WORLD: &str = "world";
 const ID_REMOVE: &str = "remove";
 const ID_FOLDER: &str = "folder";
@@ -41,6 +42,8 @@ pub enum ContentEvent {
     OpenFolder,
     /// Se eligió otro tipo de contenido en el desplegable (posición en `KINDS`).
     SwitchKind(usize),
+    /// Elegir una versión concreta del modpack.
+    PickVersion(ContentProject),
     /// Se eligió otro mundo (solo datapacks).
     WorldChanged(String),
 }
@@ -116,11 +119,17 @@ impl ContentScreen {
         let sorts: Vec<String> = ["filter_sort_relevance", "filter_sort_downloads", "filter_sort_newest", "filter_sort_updated"].iter().map(|k| loc.t(k)).collect();
         form.add(ID_FSORT, Control::Drop(Dropdown::new(r(12.0, 46.0, 110.0, 24.0), sorts, 1)));
         form.add(ID_FCAT, Control::Drop(Dropdown::new(r(126.0, 46.0, 170.0, 24.0), vec![loc.t("filter_all_categories")], 0)));
-        form.add(ID_FVER, Control::Drop(Dropdown::new(r(300.0, 46.0, 122.0, 24.0), vec![loc.t("filter_any_version"), mc_version.to_string()], 1)));
+        form.add(ID_FVER, Control::Drop(Dropdown::new(r(300.0, 46.0, 122.0, 24.0), if mc_version.is_empty() { vec![loc.t("filter_any_version")] } else { vec![loc.t("filter_any_version"), mc_version.to_string()] }, usize::from(!mc_version.is_empty()))));
         form.add(ID_PREV, button(r(12.0, 378.0, 40.0, 24.0), "<"));
         form.add(ID_NEXT, button(r(382.0, 378.0, 40.0, 24.0), ">"));
-        form.add(ID_INSTALL, button(r(12.0, 408.0, 200.0, 32.0), &loc.t("btn_install_arrow")));
-        form.add(ID_DETAILS, button(r(218.0, 408.0, 204.0, 32.0), &loc.t("btn_details")));
+        if kind == ContentType::ModPack {
+            form.add(ID_INSTALL, button(r(12.0, 408.0, 190.0, 32.0), &loc.t("mp_install")));
+            form.add(ID_VERSION, button(r(206.0, 408.0, 120.0, 32.0), &loc.t("btn_pick_version")));
+            form.add(ID_DETAILS, button(r(330.0, 408.0, 92.0, 32.0), &loc.t("btn_details")));
+        } else {
+            form.add(ID_INSTALL, button(r(12.0, 408.0, 200.0, 32.0), &loc.t("btn_install_arrow")));
+            form.add(ID_DETAILS, button(r(218.0, 408.0, 204.0, 32.0), &loc.t("btn_details")));
+        }
         let remove_label = loc.t("btn_remove_arrow");
         let is_pack = kind == ContentType::ModPack;
         form.add(ID_TYPE, Control::Drop(Dropdown::new(r(438.0, 12.0, 340.0, 26.0), kind_labels(loc), KINDS.iter().position(|k| *k == kind).unwrap_or(0))));
@@ -148,7 +157,7 @@ impl ContentScreen {
             category_ids: vec![String::new()],
             all_categories: loc.t("filter_all_categories"),
             any_version: loc.t("filter_any_version"),
-            mc_versions: vec![mc_version.to_string()],
+            mc_versions: if mc_version.is_empty() { Vec::new() } else { vec![mc_version.to_string()] },
             pager_template: loc.t("pager_label"),
             message: String::new(),
             remove_label,
@@ -178,6 +187,20 @@ impl ContentScreen {
             Some(i) if i > 0 => self.mc_versions.get(i - 1).cloned().unwrap_or_default(),
             _ => String::new(),
         }
+    }
+
+    /// El nombre escrito para la instancia nueva (solo modpacks).
+    pub fn pack_name(&self) -> String {
+        self.form.text_of(ID_NAME).unwrap_or_default().trim().to_string()
+    }
+
+    /// Vuelve el desplegable de tipos al de esta ventana (cuando no se puede cambiar).
+    pub fn reset_kind_dropdown(&mut self) {
+        let index = KINDS.iter().position(|k| *k == self.kind).unwrap_or(0);
+        if let Some(d) = self.form.dropdown_mut(ID_TYPE) {
+            d.selected = index;
+        }
+        self.form.mark(window_rect());
     }
 
     /// El mundo elegido (solo datapacks).
@@ -262,7 +285,7 @@ impl ContentScreen {
         let can_install = self.kind != ContentType::DataPack || !self.worlds.is_empty();
         self.confirming = false;
         let label = self.remove_label.clone();
-        for (id, on) in [(ID_SEARCH, !busy), (ID_INSTALL, !busy && has_hit && can_install), (ID_DETAILS, has_hit), (ID_PREV, !busy && page > 0), (ID_NEXT, !busy && page + 1 < pages), (ID_REMOVE, has_row)] {
+        for (id, on) in [(ID_SEARCH, !busy), (ID_INSTALL, !busy && has_hit && can_install), (ID_DETAILS, has_hit), (ID_VERSION, !busy && has_hit), (ID_PREV, !busy && page > 0), (ID_NEXT, !busy && page + 1 < pages), (ID_REMOVE, has_row)] {
             if let Some(b) = self.form.button_mut(id) {
                 b.enabled = on;
                 if id == ID_REMOVE {
@@ -376,6 +399,7 @@ impl ContentScreen {
                         }
                     }
                     ID_DETAILS => out.extend(self.hit().cloned().map(ContentEvent::Details)),
+                    ID_VERSION => out.extend(self.hit().cloned().map(ContentEvent::PickVersion)),
                     ID_FOLDER => out.push(ContentEvent::OpenFolder),
                     ID_REMOVE => {
                         if let Some(name) = self.installed.selected.and_then(|i| self.names.get(i)).cloned() {

@@ -204,7 +204,7 @@ enum UserEvent {
     /// Las versiones de Minecraft (finales) para el filtro de Mods.
     ModMcVersions(Vec<String>),
     /// Una imagen de la ventana de detalles (`None` si no se pudo bajar o no se sabe leer).
-    DetailImage(ImageSlot, Option<velin_ui::RgbaImage>),
+    DetailImage(ImageSlot, Result<velin_ui::RgbaImage, String>),
     /// Se abrió la ventana de contenido (packs): busca de una vez.
     ContentOpened,
     ContentSearchDone(Result<(usize, SearchPage), String>),
@@ -351,11 +351,6 @@ fn pick_file(_owner: isize, _filter: &str) -> Option<String> {
 /// Lo que hace falta para trabajar con la carpeta de la ventana de contenido.
 struct ContentCtx {
     dir: Option<std::path::PathBuf>,
-    #[allow(dead_code)]
-    paths: velin_core::services::paths::Paths,
-    #[allow(dead_code)]
-    instance: Instance,
-    #[allow(dead_code)]
     kind: ContentType,
 }
 
@@ -543,7 +538,7 @@ enum Pending {
     Settings,
     Accounts,
     Mods,
-    /// Elegir una versión: el mod, la versión de Minecraft y el texto de cada versión.
+    /// Elegir una versión: el nombre, el texto de ayuda y el texto de cada versión.
     Versions(String, String, Vec<String>),
     /// La ventana de detalles de un mod.
     Details(ContentProject),
@@ -792,6 +787,8 @@ struct App {
     found_updates: Vec<UpdateInfo>,
     /// El mod y las versiones que se están mostrando en la ventana de "Elegir versión".
     version_target: Option<(ContentProject, Vec<VersionChoice>)>,
+    /// La ventana de versiones es de un modpack (y no de un mod).
+    version_for_pack: bool,
 }
 
 impl App {
@@ -848,6 +845,7 @@ impl App {
             installing: false,
             found_updates: Vec::new(),
             version_target: None,
+            version_for_pack: false,
         };
         let group = app.app_settings.group_filter.clone();
         app.reload_instances(None, Some(group));
@@ -858,7 +856,6 @@ impl App {
     fn make_texts(loc: &Localization) -> Texts {
         Texts {
             play: loc.t("btn_play"),
-            content_hint: loc.t("content_hint"),
             content: loc.t("btn_content"),
             open_folder: loc.t("btn_open_folder"),
             vault: loc.t("btn_vault"),
@@ -1117,14 +1114,13 @@ impl App {
             }
             UserEvent::ContentOpened => {
                 let Some((_, instance, kind)) = self.content_info() else { return };
-                let mut request = mod_browser::default_request(ContentSource::Modrinth, &instance);
+                let mut request = match (&instance, kind) {
+                    (Some(i), k) if k != ContentType::ModPack => mod_browser::default_request(ContentSource::Modrinth, i),
+                    // Un modpack trae su propia versión de Minecraft: no se filtra por la de la instancia elegida.
+                    _ => mod_browser::default_request_any(ContentSource::Modrinth, kind),
+                };
                 request.kind = kind;
                 request.loader = 0;
-                if kind == ContentType::ModPack {
-                    // Un modpack trae su propia versión de Minecraft: no se filtra por la de la instancia elegida.
-                    request.mc_version.clear();
-                }
-                let current = instance.mc_version.clone();
                 let (client, proxy) = (HttpClient::from_settings(&self.app_settings), Mutex::new(self.proxy.clone()));
                 let paths = self.paths.clone();
                 std::thread::spawn(move || {
@@ -1135,12 +1131,11 @@ impl App {
                         }
                     }
                 });
-                let _ = current;
                 self.handle_content_event_any(ContentEvent::LoadCategories(ContentSource::Modrinth));
                 self.handle_content_event_any(ContentEvent::Search(request));
             }
             UserEvent::ContentMcVersions(list) => {
-                let current = self.content_info().filter(|(_, _, k)| *k != ContentType::ModPack).map(|(_, i, _)| i.mc_version).unwrap_or_default();
+                let current = self.content_info().filter(|(_, _, k)| *k != ContentType::ModPack).and_then(|(_, i, _)| i).map(|i| i.mc_version).unwrap_or_default();
                 if let Some((_, s)) = self.content_window() {
                     s.set_mc_versions(list, &current);
                 }
@@ -1247,24 +1242,20 @@ impl App {
             UserEvent::ModVersions(result) => {
                 match result {
                     Ok((project, choices)) if !choices.is_empty() => {
-                        let mc = self.mods_instance().map(|i| i.mc_version).unwrap_or_default();
+                        let hint = if self.version_for_pack {
+                            self.loc.t("mp_version")
+                        } else {
+                            self.loc.t("pick_version_hint").replace("{0}", &self.mods_instance().map(|i| i.mc_version).unwrap_or_default())
+                        };
                         let labels = choices.iter().map(VersionChoice::label).collect();
                         self.version_target = Some((project.clone(), choices));
-                        self.pending.push(Pending::Versions(project.title, mc, labels));
+                        self.pending.push(Pending::Versions(project.title, hint, labels));
                     }
                     Ok(_) => {
                         let text = self.loc.t("pick_version_none").replace("{0}", &self.mods_instance().map(|i| i.mc_version).unwrap_or_default());
-                        if let Some((_, s)) = self.mods_window() {
-                            s.set_busy(false);
-                            s.set_message(&text);
-                        }
+                        self.picker_message(&text);
                     }
-                    Err(e) => {
-                        if let Some((_, s)) = self.mods_window() {
-                            s.set_busy(false);
-                            s.set_message(&e);
-                        }
-                    }
+                    Err(e) => self.picker_message(&e),
                 }
             }
             UserEvent::ModSearchDone(result) => {
@@ -1462,6 +1453,15 @@ impl App {
                 MainEvent::Action(Action::Settings) => self.open_settings(),
                 MainEvent::Action(Action::Accounts) => self.open_accounts(),
                 MainEvent::Action(Action::Content) => {
+                    let already = self.pending.iter().any(|p| matches!(p, Pending::Mods | Pending::Content(..))) || self.children.iter().any(|c| matches!(c.kind, ChildKind::Mods(_) | ChildKind::Content(_)));
+                    if already {
+                        return;
+                    }
+                    // Sin instancia elegida solo se pueden buscar modpacks (que crean una).
+                    if self.selected_instance().is_none() {
+                        self.pending.push(Pending::Content(ContentType::ModPack, None));
+                        return;
+                    }
                     if !self.pending.iter().any(|p| matches!(p, Pending::Mods)) {
                         self.pending.push(Pending::Mods);
                     }
@@ -1741,16 +1741,24 @@ impl App {
                     let _ = self.proxy.send_event(UserEvent::ModsOpened);
                     (ChildKind::Mods(ModsScreen::new(self.ui_theme.clone(), &self.loc, &instance.name, rows, &self.app_settings.mods_sort)), title)
                 }
-                Pending::Versions(project, mc, labels) => {
+                Pending::Versions(project, hint, labels) => {
                     let title = project.clone();
-                    (ChildKind::Versions(VersionScreen::new(self.ui_theme.clone(), &self.loc, &project, &mc, labels)), title)
+                    (ChildKind::Versions(VersionScreen::new(self.ui_theme.clone(), &self.loc, &project, &hint, labels)), title)
                 }
                 Pending::Content(kind, world) => {
-                    let Some(instance) = self.selected_instance().cloned() else { continue };
-                    let worlds = content_installer::worlds(&self.paths, &instance);
-                    let title = format!("{} · {}", proto_propio::content_screen::kind_name(&self.loc, kind), instance.name);
-                    let mut screen = ContentScreen::new(self.ui_theme.clone(), &self.loc, &instance.name, &instance.mc_version, kind, worlds, world.as_deref());
-                    if let Some(dir) = content_installer::content_dir(&self.paths, &instance, kind, screen.world().as_deref()) {
+                    // Los modpacks no necesitan instancia: crean una nueva.
+                    let instance = self.selected_instance().cloned();
+                    if instance.is_none() && kind != ContentType::ModPack {
+                        continue;
+                    }
+                    let worlds = instance.as_ref().map(|i| content_installer::worlds(&self.paths, i)).unwrap_or_default();
+                    let (name, mc) = match (&instance, kind) {
+                        (Some(i), k) if k != ContentType::ModPack => (i.name.clone(), i.mc_version.clone()),
+                        _ => (instance.as_ref().map(|i| i.name.clone()).unwrap_or_default(), String::new()),
+                    };
+                    let title = format!("{} · {}", proto_propio::content_screen::kind_name(&self.loc, kind), name);
+                    let mut screen = ContentScreen::new(self.ui_theme.clone(), &self.loc, &name, &mc, kind, worlds, world.as_deref());
+                    if let Some(dir) = instance.as_ref().and_then(|i| content_installer::content_dir(&self.paths, i, kind, screen.world().as_deref())) {
                         screen.set_installed(content_installer::installed(&dir));
                     }
                     let _ = self.proxy.send_event(UserEvent::ContentOpened);
@@ -2148,6 +2156,7 @@ impl App {
     fn start_pick_version(&mut self, project: ContentProject) {
         let Some(instance) = self.mods_instance() else { return };
         let key = self.app_settings.curse_forge_api_key.clone();
+        self.version_for_pack = false;
         if let Some((_, s)) = self.mods_window() {
             s.set_busy(true);
             s.set_message("Buscando versiones...");
@@ -2165,8 +2174,22 @@ impl App {
     fn spawn_image(&mut self, slot: ImageSlot, urls: Vec<String>) {
         let (client, proxy) = (HttpClient::from_settings(&self.app_settings), Mutex::new(self.proxy.clone()));
         std::thread::spawn(move || {
-            // 8 MB de tope y 900 píxeles de lado: alcanza para la ventana y no pesa en una netbook.
-            let image = urls.iter().filter(|u| velin_core::services::project_details::is_safe_url(u)).find_map(|u| velin_ui::RgbaImage::decode(&client.get_bytes(u, 8 * 1024 * 1024).ok()?, 900));
+            // Igual que en el C#: primero la dirección principal y, si no anda, la de respaldo. 8 MB de tope y 900 píxeles de lado.
+            let mut reasons = Vec::new();
+            let mut found = None;
+            for url in urls.iter().filter(|u| velin_core::services::project_details::is_safe_url(u)) {
+                match client.get_bytes(url, 8 * 1024 * 1024) {
+                    Ok(bytes) => match velin_ui::RgbaImage::try_decode(&bytes, 900) {
+                        Ok(image) => {
+                            found = Some(image);
+                            break;
+                        }
+                        Err(e) => reasons.push(e),
+                    },
+                    Err(e) => reasons.push(format!("descarga: {e}")),
+                }
+            }
+            let image = found.ok_or_else(|| reasons.join("; "));
             if let Ok(p) = proxy.lock() {
                 let _ = p.send_event(UserEvent::DetailImage(slot, image));
             }
@@ -2176,17 +2199,20 @@ impl App {
     // ───────── Contenido (resource packs, shaders y datapacks) ─────────
 
     /// La ventana de contenido abierta, con su instancia y su tipo.
-    fn content_info(&self) -> Option<(String, Instance, ContentType)> {
+    fn content_info(&self) -> Option<(String, Option<Instance>, ContentType)> {
         let (name, kind) = self.children.iter().find_map(|c| if let ChildKind::Content(s) = &c.kind { Some((s.instance.clone(), s.kind)) } else { None })?;
-        let instance = self.all_instances.iter().find(|i| i.name == name)?.clone();
+        let instance = self.all_instances.iter().find(|i| i.name == name).cloned();
         Some((name, instance, kind))
     }
 
     fn content_window(&mut self) -> Option<(ContentCtx, &mut ContentScreen)> {
         let (_, instance, kind) = self.content_info()?;
+        if instance.is_none() && kind != ContentType::ModPack {
+            return None;
+        }
         let screen = self.children.iter_mut().find_map(|c| if let ChildKind::Content(s) = &mut c.kind { Some(s) } else { None })?;
-        let dir = content_installer::content_dir(&self.paths, &instance, kind, screen.world().as_deref());
-        Some((ContentCtx { dir, paths: self.paths.clone(), instance, kind }, screen))
+        let dir = instance.as_ref().and_then(|i| content_installer::content_dir(&self.paths, i, kind, screen.world().as_deref()));
+        Some((ContentCtx { dir, kind }, screen))
     }
 
     fn handle_content_event_any(&mut self, event: ContentEvent) {
@@ -2226,6 +2252,21 @@ impl App {
                 });
             }
             ContentEvent::SwitchKind(index) => self.switch_content_kind(id, index),
+            ContentEvent::PickVersion(project) => {
+                let key = self.app_settings.curse_forge_api_key.clone();
+                self.version_for_pack = true;
+                if let Some((_, s)) = self.content_window() {
+                    s.set_busy(true);
+                    s.set_message("Buscando versiones...");
+                }
+                let proxy = Mutex::new(self.proxy.clone());
+                std::thread::spawn(move || {
+                    let result = mod_browser::pack_versions(project.source, &project.id, &key).map(|v| (project, v));
+                    if let Ok(p) = proxy.lock() {
+                        let _ = p.send_event(UserEvent::ModVersions(result));
+                    }
+                });
+            }
             ContentEvent::Details(project) => self.show_details(project),
             ContentEvent::Install { source, project_id, title, name } => {
                 if self.installing {
@@ -2233,6 +2274,7 @@ impl App {
                 }
                 let no_worlds = self.loc.t("cb_no_worlds");
                 let defaults = (self.app_settings.default_ram_mb, self.app_settings.default_username.clone());
+                let mc_version = self.content_info().and_then(|(_, i, _)| i).map(|i| i.mc_version).unwrap_or_default();
                 let Some((ctx, s)) = self.content_window() else { return };
                 if ctx.kind == ContentType::ModPack {
                     s.set_busy(true);
@@ -2246,9 +2288,9 @@ impl App {
                         };
                         let mut status = |t: &str| send(UserEvent::ContentStatus(t.to_string()));
                         let result = match source {
-                            ContentSource::Modrinth => modpack_installer::install_modrinth(&paths, (defaults.0, &defaults.1), &project_id, &title, &name, &mut status),
+                            ContentSource::Modrinth => modpack_installer::install_modrinth(&paths, (defaults.0, &defaults.1), &project_id, &title, &name, None, &mut status),
                             ContentSource::CurseForge => match project_id.parse::<i32>() {
-                                Ok(id) => modpack_installer::install_curseforge(&paths, (defaults.0, &defaults.1), &key, id, &title, &name, &mut status),
+                                Ok(id) => modpack_installer::install_curseforge(&paths, (defaults.0, &defaults.1), &key, id, &title, &name, None, &mut status),
                                 Err(_) => Err("Número de proyecto inválido.".to_string()),
                             },
                         };
@@ -2261,7 +2303,7 @@ impl App {
                     return;
                 };
                 s.set_busy(true);
-                let (mc, key, proxy) = (ctx.instance.mc_version.clone(), self.app_settings.curse_forge_api_key.clone(), Mutex::new(self.proxy.clone()));
+                let (mc, key, proxy) = (mc_version, self.app_settings.curse_forge_api_key.clone(), Mutex::new(self.proxy.clone()));
                 self.installing = true;
                 std::thread::spawn(move || {
                     let send = |event: UserEvent| {
@@ -2345,6 +2387,19 @@ impl App {
         });
     }
 
+    /// Un aviso en la ventana que pidió la lista de versiones (Mods o Contenido), y la deja usable de nuevo.
+    fn picker_message(&mut self, text: &str) {
+        if self.version_for_pack {
+            if let Some((_, s)) = self.content_window() {
+                s.set_busy(false);
+                s.set_message(text);
+            }
+        } else if let Some((_, s)) = self.mods_window() {
+            s.set_busy(false);
+            s.set_message(text);
+        }
+    }
+
     fn handle_version_event(&mut self, id: WindowId, event: VersionEvent) {
         match event {
             VersionEvent::DragWindow => self.drag_child(id),
@@ -2352,13 +2407,14 @@ impl App {
             VersionEvent::Close => {
                 self.version_target = None;
                 self.close_child(id);
-                if let Some((_, s)) = self.mods_window() {
-                    s.set_busy(false);
-                    s.set_message("");
-                }
+                self.picker_message("");
             }
             VersionEvent::Install(index) => {
                 let Some((project, choices)) = self.version_target.take() else { return };
+                if self.version_for_pack {
+                    self.install_pack_version(id, project, choices.into_iter().nth(index));
+                    return;
+                }
                 let (Some(choice), Some(instance)) = (choices.into_iter().nth(index), self.mods_instance()) else { return };
                 self.close_child(id);
                 if self.installing {
@@ -2392,8 +2448,49 @@ impl App {
     /// El desplegable de tipos: se cierra esta ventana y se abre la del tipo elegido (Mods, packs o modpacks).
     fn switch_content_kind(&mut self, id: WindowId, index: usize) {
         let kind = proto_propio::content_screen::KINDS.get(index).copied().unwrap_or(ContentType::Mod);
+        if kind != ContentType::ModPack && self.selected_instance().is_none() {
+            // Sin instancia no hay dónde poner mods ni packs: la ventana se queda y vuelve el desplegable a su lugar.
+            let text = self.loc.t("msg_select_instance");
+            if let Some((_, s)) = self.content_window() {
+                s.reset_kind_dropdown();
+                s.set_message(&text);
+            }
+            return;
+        }
         self.close_child(id);
         self.pending.push(if kind == ContentType::Mod { Pending::Mods } else { Pending::Content(kind, None) });
+    }
+
+    /// Instala la versión de modpack elegida como instancia nueva.
+    fn install_pack_version(&mut self, id: WindowId, project: ContentProject, choice: Option<VersionChoice>) {
+        self.version_for_pack = false;
+        self.close_child(id);
+        let Some(choice) = choice else { return };
+        if self.installing {
+            return;
+        }
+        let defaults = (self.app_settings.default_ram_mb, self.app_settings.default_username.clone());
+        let Some((_, s)) = self.content_window() else { return };
+        let name = s.pack_name();
+        s.set_busy(true);
+        self.installing = true;
+        let (paths, key, proxy) = (self.paths.clone(), self.app_settings.curse_forge_api_key.clone(), Mutex::new(self.proxy.clone()));
+        std::thread::spawn(move || {
+            let send = |event: UserEvent| {
+                if let Ok(p) = proxy.lock() {
+                    let _ = p.send_event(event);
+                }
+            };
+            let mut status = |t: &str| send(UserEvent::ContentStatus(t.to_string()));
+            let result = match choice {
+                VersionChoice::Modrinth(v) => modpack_installer::install_modrinth(&paths, (defaults.0, &defaults.1), &project.id, &project.title, &name, Some(v), &mut status),
+                VersionChoice::CurseForge(f) => match project.id.parse::<i32>() {
+                    Ok(id) => modpack_installer::install_curseforge(&paths, (defaults.0, &defaults.1), &key, id, &project.title, &name, Some(f), &mut status),
+                    Err(_) => Err("Número de proyecto inválido.".to_string()),
+                },
+            };
+            send(UserEvent::ModpackInstalled(result));
+        });
     }
 
     /// Un evento de la ventana de Mods que no depende de cuál ventana lo mandó.

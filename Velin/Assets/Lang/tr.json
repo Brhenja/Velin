@@ -466,6 +466,5 @@
   "help_flags": "Oyunun daha akıcı çalışması için Java ayarları.",
   "help_proxy": "Yalnızca ağın gerektiriyorsa. Biçim: sunucu:port.",
   "help_cache": "Geçici indirmeleri siler; dünyalar kalır.",
-  "chk_animations": "Animasyonlar",
-  "content_hint": "Modlar, dokular, shader'lar vb."
+  "chk_animations": "Animasyonlar"
 }

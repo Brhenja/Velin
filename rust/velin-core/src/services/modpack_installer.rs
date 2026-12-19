@@ -225,11 +225,18 @@ fn fetch_with(client: &HttpClient, file: &PackFile, dest: &Path) -> Result<(), S
 }
 
 /// Instala un modpack de Modrinth (su versión más nueva) como instancia nueva.
-pub fn install_modrinth(paths: &Paths, defaults: (i32, &str), project_id: &str, title: &str, name: &str, status: &mut dyn FnMut(&str)) -> Result<(String, Vec<String>), String> {
+pub fn install_modrinth(paths: &Paths, defaults: (i32, &str), project_id: &str, title: &str, name: &str, chosen: Option<crate::models::modrinth::ModrinthVersion>, status: &mut dyn FnMut(&str)) -> Result<(String, Vec<String>), String> {
     let modrinth = Modrinth::new();
-    status("Buscando versiones...");
-    let versions = modrinth.api.get_project_versions(project_id, None).map_err(|e| e.to_string())?;
-    let version = versions.iter().find(|v| v.version_type == "release").or_else(|| versions.first()).ok_or("Este modpack no tiene versiones.")?;
+    let version = match chosen {
+        Some(v) => v,
+        None => {
+            status("Buscando versiones...");
+            let versions = modrinth.api.get_project_versions(project_id, None).map_err(|e| e.to_string())?;
+            let newest = versions.iter().position(|v| v.version_type == "release").unwrap_or(0);
+            versions.into_iter().nth(newest).ok_or("Este modpack no tiene versiones.")?
+        }
+    };
+    let version = &version;
     let file = version.files.iter().find(|f| f.primary && f.filename.ends_with(".mrpack")).or_else(|| version.files.iter().find(|f| f.filename.ends_with(".mrpack"))).ok_or("Esta versión del modpack no tiene un archivo .mrpack para instalar.")?;
     let archive = temp_file("modpack.mrpack");
     status("Descargando el modpack...");
@@ -245,12 +252,17 @@ pub fn install_modrinth(paths: &Paths, defaults: (i32, &str), project_id: &str, 
 }
 
 /// Instala un modpack de CurseForge (su archivo más nuevo) como instancia nueva.
-pub fn install_curseforge(paths: &Paths, defaults: (i32, &str), cf_key: &str, project_id: i32, title: &str, name: &str, status: &mut dyn FnMut(&str)) -> Result<(String, Vec<String>), String> {
+pub fn install_curseforge(paths: &Paths, defaults: (i32, &str), cf_key: &str, project_id: i32, title: &str, name: &str, chosen: Option<crate::models::curseforge::CfFile>, status: &mut dyn FnMut(&str)) -> Result<(String, Vec<String>), String> {
     let cf = CurseForge::new(cf_key)?;
-    status("Buscando versiones...");
-    let mut files = cf.api.get_files(project_id, None, 0).map_err(|e| e.to_string())?;
-    files.sort_by(|a, b| b.file_date.cmp(&a.file_date));
-    let latest = files.iter().find(|f| f.release_type == 1).or_else(|| files.first()).cloned().ok_or("Este modpack no tiene versiones.")?;
+    let latest = match chosen {
+        Some(f) => f,
+        None => {
+            status("Buscando versiones...");
+            let mut files = cf.api.get_files(project_id, None, 0).map_err(|e| e.to_string())?;
+            files.sort_by(|a, b| b.file_date.cmp(&a.file_date));
+            files.iter().find(|f| f.release_type == 1).or_else(|| files.first()).cloned().ok_or("Este modpack no tiene versiones.")?
+        }
+    };
     let url = crate::services::mod_installer::CfCatalog::download_url(&cf, project_id, &latest).ok_or("El autor no permite bajar este modpack desde fuera de CurseForge.")?;
     let archive = temp_file("modpack.zip");
     status("Descargando el modpack...");

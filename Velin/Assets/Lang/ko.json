@@ -466,6 +466,5 @@
   "help_flags": "게임을 부드럽게 하는 Java 옵션입니다.",
   "help_proxy": "네트워크에서 필요할 때만. 형식: 서버:포트",
   "help_cache": "임시 다운로드를 삭제합니다. 월드는 남습니다.",
-  "chk_animations": "애니메이션",
-  "content_hint": "모드, 텍스처, 셰이더 등"
+  "chk_animations": "애니메이션"
 }

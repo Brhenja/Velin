@@ -33,10 +33,10 @@ fn window_rect() -> Rect {
 }
 
 impl VersionScreen {
-    pub fn new(theme: UiTheme, loc: &Localization, project: &str, mc_version: &str, labels: Vec<String>) -> VersionScreen {
+    pub fn new(theme: UiTheme, loc: &Localization, project: &str, hint: &str, labels: Vec<String>) -> VersionScreen {
         let mut form = Form::new(theme);
         form.animate = true;
-        form.add_text(r(12.0, 10.0, 536.0, 36.0), &loc.t("pick_version_hint").replace("{0}", mc_version), 11.0, true, false, true);
+        form.add_text(r(12.0, 10.0, 536.0, 36.0), hint, 11.0, true, false, true);
         let button = |rect: Rect, label: &str| Control::Button(Button::new(rect, label, ButtonStyle::Normal).with_font_size(13.0));
         form.add(ID_INSTALL, button(r(12.0, 334.0, 200.0, 32.0), &loc.t("btn_install_arrow")));
         form.add(ID_CLOSE, button(r(438.0, 334.0, 110.0, 32.0), &loc.t("btn_close")));
