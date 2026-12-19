@@ -7,3 +7,5 @@ description = "Interfaz propia de Velin: dibujo por software, texto y widgets. N
 # Solo fontdue (rasteriza las letras). Todo lo demás (formas, colores, widgets) es código propio.
 [dependencies]
 fontdue = "0.9"
+png = "0.17"
+zune-jpeg = "0.4"

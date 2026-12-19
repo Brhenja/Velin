@@ -1,7 +1,7 @@
 //! Buscar mods en Modrinth o CurseForge con los filtros de la ventana de Mods (orden, categoría, versión, loader y página), y listar
 //! las versiones de un mod para elegir una. Sin pantallas: la ventana pasa los datos y recibe los resultados.
 
-use crate::models::content::{ContentProject, ContentSource};
+use crate::models::content::{ContentProject, ContentSource, ContentType};
 use crate::models::curseforge::CfFile;
 use crate::models::instance::Instance;
 use crate::models::modrinth::ModrinthVersion;
@@ -19,6 +19,8 @@ pub const LOADERS: [&str; 5] = ["", "fabric", "forge", "quilt", "neoforge"];
 #[derive(Debug, Clone, PartialEq)]
 pub struct SearchRequest {
     pub source: ContentSource,
+    /// Qué se busca: mods, resource packs, shaders, datapacks o modpacks.
+    pub kind: ContentType,
     pub query: String,
     /// Posición en `SORTS`.
     pub sort: usize,
@@ -40,7 +42,7 @@ pub struct SearchPage {
 /// El filtro inicial de una instancia: su versión de Minecraft y su loader.
 pub fn default_request(source: ContentSource, instance: &Instance) -> SearchRequest {
     let loader = loader_name(instance.loader).and_then(|l| LOADERS.iter().position(|x| *x == l)).unwrap_or(0);
-    SearchRequest { source, query: String::new(), sort: 1, category: String::new(), mc_version: instance.mc_version.clone(), loader, page: 0 }
+    SearchRequest { source, kind: ContentType::Mod, query: String::new(), sort: 1, category: String::new(), mc_version: instance.mc_version.clone(), loader, page: 0 }
 }
 
 pub fn search(request: &SearchRequest, cf_key: &str) -> Result<SearchPage, String> {
@@ -48,10 +50,10 @@ pub fn search(request: &SearchRequest, cf_key: &str) -> Result<SearchPage, Strin
     let version = Some(request.mc_version.trim()).filter(|v| !v.is_empty());
     match request.source {
         ContentSource::Modrinth => {
-            let loader = Some(LOADERS[request.loader.min(4)]).filter(|l| !l.is_empty());
+            let loader = Some(LOADERS[request.loader.min(4)]).filter(|l| !l.is_empty() && request.kind == ContentType::Mod);
             let category = Some(request.category.as_str()).filter(|c| !c.is_empty());
             let sort = SORTS[request.sort.min(3)];
-            let found = Modrinth::new().api.search_page(&request.query, "mod", version, loader, offset, PAGE_SIZE, sort, category).map_err(|e| format!("No se pudo buscar: {e}"))?;
+            let found = Modrinth::new().api.search_page(&request.query, modrinth_type(request.kind), version, loader, offset, PAGE_SIZE, sort, category).map_err(|e| format!("No se pudo buscar: {e}"))?;
             let items = found
                 .hits
                 .into_iter()
@@ -70,6 +72,7 @@ pub fn search(request: &SearchRequest, cf_key: &str) -> Result<SearchPage, Strin
         ContentSource::CurseForge => {
             let cf = CurseForge::new(cf_key)?;
             let loader = match LOADERS[request.loader.min(4)] {
+                _ if request.kind != ContentType::Mod => 0,
                 "forge" => 1,
                 "fabric" => 4,
                 "quilt" => 5,
@@ -79,7 +82,7 @@ pub fn search(request: &SearchRequest, cf_key: &str) -> Result<SearchPage, Strin
             // Orden de CurseForge: 1 destacados, 6 descargas, 11 más nuevos, 3 actualizados.
             let sort = [1, 6, 11, 3][request.sort.min(3)];
             let category = request.category.parse::<i32>().unwrap_or(0);
-            let (mods, total) = cf.api.search_page(6, &request.query, version, loader, offset, PAGE_SIZE, sort, category).map_err(|e| format!("No se pudo buscar: {e}"))?;
+            let (mods, total) = cf.api.search_page(curseforge_class(request.kind), &request.query, version, loader, offset, PAGE_SIZE, sort, category).map_err(|e| format!("No se pudo buscar: {e}"))?;
             let items: Vec<ContentProject> = mods
                 .into_iter()
                 .map(|m| ContentProject {
@@ -97,6 +100,28 @@ pub fn search(request: &SearchRequest, cf_key: &str) -> Result<SearchPage, Strin
     }
 }
 
+/// El tipo de proyecto en Modrinth.
+pub fn modrinth_type(kind: ContentType) -> &'static str {
+    match kind {
+        ContentType::Mod => "mod",
+        ContentType::ModPack => "modpack",
+        ContentType::ResourcePack => "resourcepack",
+        ContentType::Shader => "shader",
+        ContentType::DataPack => "datapack",
+    }
+}
+
+/// La clase (classId) en CurseForge.
+pub fn curseforge_class(kind: ContentType) -> i32 {
+    match kind {
+        ContentType::Mod => 6,
+        ContentType::ModPack => 4471,
+        ContentType::ResourcePack => 12,
+        ContentType::Shader => 6552,
+        ContentType::DataPack => 6945,
+    }
+}
+
 /// CurseForge solo deja pedir hasta el resultado 10000; y si no informa bien el total, una página llena hace pensar que hay otra.
 fn corrected_total(reported: i64, offset: i32, items: &[ContentProject]) -> i64 {
     let seen = i64::from(offset) + items.len() as i64;
@@ -108,14 +133,14 @@ fn corrected_total(reported: i64, offset: i32, items: &[ContentProject]) -> i64 
 }
 
 /// Las categorías de mods de la fuente: (identificador, nombre para mostrar).
-pub fn categories(source: ContentSource, cf_key: &str) -> Result<Vec<(String, String)>, String> {
+pub fn categories(source: ContentSource, kind: ContentType, cf_key: &str) -> Result<Vec<(String, String)>, String> {
     match source {
         ContentSource::Modrinth => {
             let text = Modrinth::new().api.get_categories_json().map_err(|e| e.to_string())?;
             let list: Vec<serde_json::Value> = serde_json::from_str(&text).map_err(|e| e.to_string())?;
             let mut found: Vec<(String, String)> = list
                 .iter()
-                .filter(|c| c["project_type"] == "mod" && c["header"] == "categories")
+                .filter(|c| c["project_type"] == modrinth_type(kind) && c["header"] == "categories")
                 .filter_map(|c| c["name"].as_str())
                 .map(|slug| (slug.to_string(), prettify(slug)))
                 .collect();
@@ -124,13 +149,14 @@ pub fn categories(source: ContentSource, cf_key: &str) -> Result<Vec<(String, St
         }
         ContentSource::CurseForge => {
             let cf = CurseForge::new(cf_key)?;
-            let text = cf.api.get_categories_json(6).map_err(|e| e.to_string())?;
+            let class = curseforge_class(kind);
+            let text = cf.api.get_categories_json(class).map_err(|e| e.to_string())?;
             let value: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
             let mut found: Vec<(String, String)> = value["data"]
                 .as_array()
                 .into_iter()
                 .flatten()
-                .filter(|c| c["classId"] == 6 && c["parentCategoryId"] == 6 && c["isClass"] != true)
+                .filter(|c| c["classId"] == class && c["parentCategoryId"] == class && c["isClass"] != true)
                 .filter_map(|c| Some((c["id"].as_i64()?.to_string(), c["name"].as_str()?.to_string())))
                 .collect();
             found.sort_by(|a, b| a.1.cmp(&b.1));

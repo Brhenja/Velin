@@ -116,6 +116,17 @@ impl HttpClient {
         }
     }
 
+    /// Baja un archivo chico a memoria (por ejemplo una imagen). Falla si pasa de `max_bytes`.
+    pub fn get_bytes(&self, url: &str, max_bytes: u64) -> Result<Vec<u8>, HttpError> {
+        let response = self.agent.get(url).call().map_err(convert)?;
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut std::io::Read::take(response.into_reader(), max_bytes + 1), &mut bytes).map_err(|e| HttpError::other(e.to_string()))?;
+        if bytes.len() as u64 > max_bytes {
+            return Err(HttpError::other("El archivo es demasiado grande."));
+        }
+        Ok(bytes)
+    }
+
     pub fn get_string(&self, url: &str, headers: &[(&str, &str)]) -> Result<String, HttpError> {
         self.send("GET", url, headers, None)
     }

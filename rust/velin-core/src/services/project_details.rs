@@ -20,6 +20,10 @@ pub struct ProjectDetails {
     pub body: String,
     pub downloads: i64,
     pub links: Vec<ProjectLink>,
+    /// El ícono: la dirección principal y otra de respaldo (Modrinth sirve el original en PNG).
+    pub icon: Vec<String>,
+    /// La galería: cada imagen con su dirección principal y la de respaldo.
+    pub gallery: Vec<Vec<String>>,
 }
 
 /// Solo se aceptan enlaces http(s): nada de file:// ni otros esquemas raros que vengan de una descripción ajena.
@@ -46,7 +50,16 @@ pub fn parse_modrinth(json: &str, fallback_author: &str) -> Result<ProjectDetail
         body: markdown_to_text(&text(&r, "body")),
         downloads: r["downloads"].as_i64().unwrap_or(0),
         links: Vec::new(),
+        ..ProjectDetails::default()
     };
+    d.icon = ["raw_icon_url", "icon_url"].iter().map(|k| text(&r, k)).filter(|u| is_safe_url(u)).collect();
+    d.gallery = r["gallery"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|g| ["raw_url", "url"].iter().map(|k| text(g, k)).filter(|u| is_safe_url(u)).collect::<Vec<String>>())
+        .filter(|urls| !urls.is_empty())
+        .collect();
     let slug = text(&r, "slug");
     if !slug.is_empty() {
         let kind = Some(text(&r, "project_type")).filter(|t| !t.is_empty()).unwrap_or_else(|| "mod".to_string());
@@ -72,6 +85,14 @@ pub fn parse_curseforge(mod_json: &str, description_json: &str, fallback_author:
     if d.author.is_empty() {
         d.author = m["authors"].as_array().and_then(|a| a.first()).map(|a| text(a, "name")).unwrap_or_default();
     }
+    d.icon = ["thumbnailUrl", "url"].iter().map(|k| text(&m["logo"], k)).filter(|u| is_safe_url(u)).collect();
+    d.gallery = m["screenshots"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|g| ["url", "thumbnailUrl"].iter().map(|k| text(g, k)).filter(|u| is_safe_url(u)).collect::<Vec<String>>())
+        .filter(|urls| !urls.is_empty())
+        .collect();
     let links = &m["links"];
     add_link(&mut d, "CurseForge", &text(links, "websiteUrl"));
     add_link(&mut d, "Código fuente", &text(links, "sourceUrl"));
@@ -107,10 +128,11 @@ mod tests {
 
     #[test]
     fn lee_los_detalles_de_modrinth_y_filtra_enlaces_raros() {
-        let json = r##"{"title":"Sodium","description":"Rápido","body":"# Hola\n**mod**","downloads":42,"slug":"sodium","project_type":"mod","source_url":"https://github.com/x","wiki_url":"file:///etc/passwd","issues_url":null}"##;
+        let json = r##"{"title":"Sodium","description":"Rápido","body":"# Hola\n**mod**","downloads":42,"slug":"sodium","project_type":"mod","source_url":"https://github.com/x","icon_url":"https://cdn/a.webp","raw_icon_url":"https://cdn/a.png","gallery":[{"url":"https://cdn/g.webp","raw_url":"https://cdn/g.png"}],"wiki_url":"file:///etc/passwd","issues_url":null}"##;
         let d = parse_modrinth(json, "jelly").unwrap();
         assert_eq!((d.title.as_str(), d.author.as_str(), d.downloads), ("Sodium", "jelly", 42));
         assert!(d.body.starts_with("Hola"));
+        assert_eq!((d.icon.len(), d.gallery.len(), d.icon[0].as_str()), (2, 1, "https://cdn/a.png"));
         assert_eq!(d.links.iter().map(|l| l.label.as_str()).collect::<Vec<_>>(), vec!["Modrinth", "Código fuente"]);
     }
 

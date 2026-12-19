@@ -3,7 +3,7 @@
 //! avisa con `ModsEvent`s y quien la maneja le devuelve datos con `set_rows`, `set_results` y `set_message`.
 
 use crate::screen::TOP;
-use velin_core::models::content::{ContentProject, ContentSource};
+use velin_core::models::content::{ContentProject, ContentSource, ContentType};
 use velin_core::services::mod_browser::{self, SearchPage, SearchRequest};
 use velin_core::services::language::Localization;
 use velin_core::services::mod_list_view as view;
@@ -198,6 +198,7 @@ impl ModsScreen {
         let category = self.form.selected(ID_FCAT).and_then(|i| self.category_ids.get(i)).cloned().unwrap_or_default();
         SearchRequest {
             source: self.source(),
+            kind: ContentType::Mod,
             query: self.query(),
             sort: self.form.selected(ID_FSORT).unwrap_or(0),
             category,

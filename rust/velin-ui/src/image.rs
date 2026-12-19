@@ -1,4 +1,4 @@
-//! Una imagen RGBA en memoria (para el ícono de la barra de título). Sin decodificadores: el ícono de Velin viene ya como bytes crudos.
+//! Una imagen RGBA en memoria: el ícono de la barra de título y las imágenes que llegan de internet (PNG y JPEG).
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RgbaImage {
@@ -20,6 +20,70 @@ impl RgbaImage {
     /// El ícono de Velin (el de `Assets\velin.ico`, en 64 x 64).
     pub fn velin_icon() -> RgbaImage {
         RgbaImage::from_rgba(64, 64, include_bytes!("../assets/velin-icon-64.rgba").to_vec()).expect("el ícono incluido tiene 64 x 64 x 4 bytes")
+    }
+
+    /// Decodifica un PNG o un JPEG (se reconoce por los primeros bytes) y la achica si pasa de `max_side`, para no gastar memoria.
+    /// `None` si el formato no se conoce (por ejemplo WebP) o el archivo está dañado.
+    pub fn decode(bytes: &[u8], max_side: usize) -> Option<RgbaImage> {
+        let image = if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
+            Self::decode_png(bytes)?
+        } else if bytes.starts_with(&[0xFF, 0xD8]) {
+            Self::decode_jpeg(bytes)?
+        } else {
+            return None;
+        };
+        Some(image.shrunk_to(max_side.max(1)))
+    }
+
+    fn decode_png(bytes: &[u8]) -> Option<RgbaImage> {
+        let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+        decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+        let mut reader = decoder.read_info().ok()?;
+        let mut buffer = vec![0; reader.output_buffer_size()];
+        let info = reader.next_frame(&mut buffer).ok()?;
+        let (w, h) = (info.width as usize, info.height as usize);
+        let data = &buffer[..info.buffer_size()];
+        let mut rgba = Vec::with_capacity(w * h * 4);
+        match info.color_type {
+            png::ColorType::Rgba => rgba.extend_from_slice(data),
+            png::ColorType::Rgb => data.chunks_exact(3).for_each(|p| rgba.extend_from_slice(&[p[0], p[1], p[2], 255])),
+            png::ColorType::Grayscale => data.iter().for_each(|&g| rgba.extend_from_slice(&[g, g, g, 255])),
+            png::ColorType::GrayscaleAlpha => data.chunks_exact(2).for_each(|p| rgba.extend_from_slice(&[p[0], p[0], p[0], p[1]])),
+            png::ColorType::Indexed => return None,
+        }
+        RgbaImage::from_rgba(w, h, rgba)
+    }
+
+    fn decode_jpeg(bytes: &[u8]) -> Option<RgbaImage> {
+        let options = zune_jpeg::zune_core::options::DecoderOptions::default().jpeg_set_out_colorspace(zune_jpeg::zune_core::colorspace::ColorSpace::RGBA);
+        let mut decoder = zune_jpeg::JpegDecoder::new_with_options(bytes, options);
+        let rgba = decoder.decode().ok()?;
+        let (w, h) = decoder.dimensions()?;
+        RgbaImage::from_rgba(w, h, rgba)
+    }
+
+    /// Una copia con el lado más largo de como mucho `max_side`, promediando bloques de píxeles.
+    pub fn shrunk_to(self, max_side: usize) -> RgbaImage {
+        let factor = self.width.max(self.height).div_ceil(max_side);
+        if factor <= 1 {
+            return self;
+        }
+        let (w, h) = (self.width / factor, self.height / factor);
+        let mut rgba = Vec::with_capacity(w * h * 4);
+        for y in 0..h {
+            for x in 0..w {
+                let mut sum = [0u32; 4];
+                for dy in 0..factor {
+                    for dx in 0..factor {
+                        let i = ((y * factor + dy) * self.width + x * factor + dx) * 4;
+                        (0..4).for_each(|c| sum[c] += u32::from(self.rgba[i + c]));
+                    }
+                }
+                let n = (factor * factor) as u32;
+                rgba.extend(sum.iter().map(|s| (s / n) as u8));
+            }
+        }
+        RgbaImage { width: w.max(1), height: h.max(1), rgba }
     }
 
     fn texel(&self, x: i32, y: i32) -> (f32, f32, f32, f32) {
@@ -74,5 +138,28 @@ mod tests {
         assert_eq!((r, g, a), (0.0, 0.0, 0.0)); // el transparente no aporta verde
         let (_, _, _, a) = img.sample_premultiplied(0.5, 0.0);
         assert!((a - 127.5).abs() < 0.01);
+    }
+}
+
+#[cfg(test)]
+mod decode_tests {
+    use super::*;
+
+    #[test]
+    fn un_png_chico_se_decodifica_y_se_achica() {
+        // PNG de 2 x 2 (rojo, verde, azul, blanco), armado a mano con el codificador de la propia librería.
+        let mut bytes = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut bytes, 2, 2);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            let mut writer = encoder.write_header().unwrap();
+            writer.write_image_data(&[255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255]).unwrap();
+        }
+        let image = RgbaImage::decode(&bytes, 100).unwrap();
+        assert_eq!((image.width, image.height, &image.rgba[..4]), (2, 2, &[255u8, 0, 0, 255][..]));
+        let small = image.shrunk_to(1);
+        assert_eq!((small.width, small.height), (1, 1));
+        assert!(RgbaImage::decode(b"RIFFxxxxWEBP", 100).is_none());
     }
 }

@@ -25,6 +25,7 @@ pub mod microsoft_auth;
 pub mod minecraft_downloader;
 pub mod mod_list_view;
 pub mod modrinth_api;
+pub mod content_installer;
 pub mod content_text;
 pub mod mod_browser;
 pub mod mod_installer;
