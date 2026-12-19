@@ -466,5 +466,6 @@
   "help_flags": "Opcje Javy dla płynniejszej gry.",
   "help_proxy": "Tylko gdy wymaga tego sieć. Format: serwer:port.",
   "help_cache": "Usuwa pliki tymczasowe; światy zostają.",
-  "chk_animations": "Animacje"
+  "chk_animations": "Animacje",
+  "content_hint": "Mody, tekstury, shadery itd."
 }

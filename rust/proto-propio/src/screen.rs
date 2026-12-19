@@ -24,8 +24,6 @@ pub const ID_GROUP: &str = "group";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     Play,
-    Mods,
-    Modpacks,
     Content,
     OpenFolder,
     Vault,
@@ -46,10 +44,8 @@ pub enum Action {
     Info,
 }
 
-const ACTIONS: [(Action, &str); 15] = [
+const ACTIONS: [(Action, &str); 13] = [
     (Action::Play, "play"),
-    (Action::Mods, "mods"),
-    (Action::Modpacks, "modpacks"),
     (Action::Content, "content"),
     (Action::OpenFolder, "open_folder"),
     (Action::Vault, "vault"),
@@ -131,9 +127,9 @@ pub enum MainEvent {
 #[derive(Clone, Debug)]
 pub struct Texts {
     pub play: String,
-    pub mods: String,
-    pub modpacks: String,
     pub content: String,
+    /// La leyenda chica debajo de "Contenido": "Mods, Texturas, Shaders, etc.".
+    pub content_hint: String,
     pub open_folder: String,
     pub vault: String,
     pub settings: String,
@@ -153,9 +149,8 @@ impl Default for Texts {
     fn default() -> Self {
         Texts {
             play: "Jugar".into(),
-            mods: "Mods".into(),
-            modpacks: "Modpacks".into(),
             content: "Contenido".into(),
+            content_hint: "Mods, texturas, shaders, etc.".into(),
             open_folder: "Abrir carpeta de la instancia".into(),
             vault: "Vault".into(),
             settings: "Ajustes".into(),
@@ -236,13 +231,13 @@ impl MainScreen {
         if new_style {
             // A la derecha: los botones de acción, con ícono.
             form.add(id_of(Action::Play), big(&texts.play, 330.0, 12.0, 300.0, 48.0, Some(IconKind::Play), 16.0));
-            form.add(id_of(Action::Mods), big(&texts.mods, 330.0, 68.0, 147.0, 34.0, None, 13.0));
-            form.add(id_of(Action::Modpacks), big(&texts.modpacks, 483.0, 68.0, 147.0, 34.0, None, 13.0));
-            form.add(id_of(Action::Content), big(&texts.content, 330.0, 108.0, 300.0, 34.0, Some(IconKind::Puzzle), 13.0));
-            form.add(id_of(Action::OpenFolder), big(&texts.open_folder, 330.0, 148.0, 300.0, 32.0, Some(IconKind::Folder), 13.0));
-            form.add(id_of(Action::Vault), big(&texts.vault, 330.0, 188.0, 80.0, 32.0, Some(IconKind::Chest), 13.0));
-            form.add(id_of(Action::Settings), big(&texts.settings, 416.0, 188.0, 112.0, 32.0, Some(IconKind::Gear), 13.0));
-            form.add(id_of(Action::Accounts), big(&texts.accounts, 534.0, 188.0, 96.0, 32.0, Some(IconKind::Head), 13.0));
+            // "Contenido" abre la ventana de Mods, Resource packs, Shaders, Datapacks y Modpacks (se elige adentro).
+            form.add(id_of(Action::Content), big(&texts.content, 330.0, 68.0, 300.0, 40.0, Some(IconKind::Puzzle), 13.0));
+            form.add_text(rect(330.0, 110.0, 300.0, 16.0), &texts.content_hint, 11.0, true, false, false);
+            form.add(id_of(Action::OpenFolder), big(&texts.open_folder, 330.0, 134.0, 300.0, 32.0, Some(IconKind::Folder), 13.0));
+            form.add(id_of(Action::Vault), big(&texts.vault, 330.0, 174.0, 80.0, 32.0, Some(IconKind::Chest), 13.0));
+            form.add(id_of(Action::Settings), big(&texts.settings, 416.0, 174.0, 112.0, 32.0, Some(IconKind::Gear), 13.0));
+            form.add(id_of(Action::Accounts), big(&texts.accounts, 534.0, 174.0, 96.0, 32.0, Some(IconKind::Head), 13.0));
         } else {
             // Estilo clásico: la disposición de siempre, todo botones de texto (sin íconos).
             form.add(id_of(Action::Add), big(&texts.new_instance, 330.0, 12.0, 200.0, 32.0, None, 13.0));
@@ -502,8 +497,6 @@ impl MainScreen {
         set(&mut self.form, Action::Remove, !busy && has);
         set(&mut self.form, Action::Gear, !busy && has);
         set(&mut self.form, Action::OpenFolder, !busy && has);
-        set(&mut self.form, Action::Mods, !busy && has);
-        set(&mut self.form, Action::Modpacks, !busy && has);
         set(&mut self.form, Action::Content, !busy && has);
         set(&mut self.form, Action::Info, !busy && has);
         set(&mut self.form, Action::Add, !busy);
@@ -810,10 +803,10 @@ mod tests {
         fn form_rect(&self, action: Action) -> Rect {
             match action {
                 Action::Play => rect(330.0, 12.0, 300.0, 48.0),
-                Action::Settings => rect(416.0, 188.0, 112.0, 32.0),
+                Action::Settings => rect(416.0, 174.0, 112.0, 32.0),
                 Action::Add => rect(12.0, 12.0, 44.0, 30.0),
                 Action::Cancel => rect(520.0, 488.0, 110.0, 30.0),
-                Action::Mods => rect(330.0, 68.0, 147.0, 34.0),
+                Action::Content => rect(330.0, 68.0, 300.0, 40.0),
                 _ => Rect::new(0.0, 0.0, 0.0, 0.0),
             }
         }
@@ -843,7 +836,7 @@ mod tests {
         assert_eq!(s.selected(), None);
         let (x, y) = center_of(&s, Action::Play);
         assert!(click(&mut s, &mut env, x, y, 0).is_empty());
-        let (x, y) = center_of(&s, Action::Mods);
+        let (x, y) = center_of(&s, Action::Content);
         assert!(click(&mut s, &mut env, x, y, 5).is_empty());
         let (x, y) = center_of(&s, Action::Settings);
         assert_eq!(click(&mut s, &mut env, x, y, 10), vec![MainEvent::Action(Action::Settings)]);

@@ -10,13 +10,12 @@ use std::time::{Duration, Instant};
 use proto_propio::screen::{Action, MainEvent, MainScreen, MenuAction, Texts, MENU, WINDOW_HEIGHT, WINDOW_WIDTH};
 use proto_propio::accounts_screen::{AccountsEvent, AccountsScreen, ACCOUNTS_SIZE};
 use proto_propio::mods_screen::{ModsEvent, ModsScreen, MODS_SIZE};
-use proto_propio::content_hub_screen::{kind_at, ContentHubScreen, HubEvent, HUB_SIZE};
 use proto_propio::content_screen::{ContentEvent, ContentScreen, CONTENT_SIZE};
 use proto_propio::details_screen::{DetailsEvent, DetailsScreen, ImageSlot, DETAILS_SIZE};
 use proto_propio::version_screen::{VersionEvent, VersionScreen, VERSIONS_SIZE};
 use velin_core::services::mod_browser::{self, SearchPage, SearchRequest, VersionChoice};
 use velin_core::services::mod_installer::{self, CurseForge, Modrinth, UpdateInfo};
-use velin_core::services::content_installer;
+use velin_core::services::{content_installer, modpack_installer};
 use velin_core::services::project_details::{self, ProjectDetails};
 use velin_core::services::mods;
 use proto_propio::dialogs::{DialogEvent, DialogScreen};
@@ -214,6 +213,8 @@ enum UserEvent {
     ContentStatus(String),
     /// Terminó de instalar un pack (nombre del archivo o el error).
     ContentInstalled(Result<String, String>),
+    /// Terminó de instalar un modpack: el nombre de la instancia nueva y los archivos que hay que bajar a mano.
+    ModpackInstalled(Result<(String, Vec<String>), String>),
     /// Un aviso de cómo va la instalación de un mod.
     ModStatus(String),
     /// Terminó la instalación: los títulos de lo que se instaló.
@@ -477,7 +478,6 @@ enum ChildKind {
     Mods(ModsScreen),
     Versions(VersionScreen),
     Content(ContentScreen),
-    Hub(ContentHubScreen),
     Details(DetailsScreen),
     Dialog(DialogScreen),
 }
@@ -490,7 +490,6 @@ impl ChildKind {
             ChildKind::Mods(a) => a.animating(),
             ChildKind::Versions(a) => a.animating(),
             ChildKind::Content(a) => a.animating(),
-            ChildKind::Hub(a) => a.animating(),
             ChildKind::Details(a) => a.animating(),
             ChildKind::Dialog(d) => d.animating(),
         }
@@ -513,9 +512,6 @@ impl ChildKind {
             ChildKind::Content(a) => {
                 a.tick(dt);
             }
-            ChildKind::Hub(a) => {
-                a.tick(dt);
-            }
             ChildKind::Details(a) => {
                 a.tick(dt);
             }
@@ -532,7 +528,6 @@ enum ChildEvent {
     Mods(ModsEvent),
     Versions(VersionEvent),
     Content(ContentEvent),
-    Hub(HubEvent),
     Details(DetailsEvent),
     Dialog(DialogEvent),
 }
@@ -552,8 +547,6 @@ enum Pending {
     Versions(String, String, Vec<String>),
     /// La ventana de detalles de un mod.
     Details(ContentProject),
-    /// El menú de "Contenido" de la instancia elegida.
-    Hub,
     /// Resource packs, shaders o datapacks (con el mundo de partida, si hace falta).
     Content(ContentType, Option<String>),
     Dialog(DialogScreen),
@@ -568,7 +561,6 @@ impl ChildKind {
             ChildKind::Details(_) => DETAILS_SIZE,
             ChildKind::Versions(_) => VERSIONS_SIZE,
             ChildKind::Content(_) => CONTENT_SIZE,
-            ChildKind::Hub(_) => HUB_SIZE,
             ChildKind::Dialog(d) => d.size(),
         }
     }
@@ -580,7 +572,6 @@ impl ChildKind {
             ChildKind::Mods(a) => a.has_damage(),
             ChildKind::Versions(a) => a.has_damage(),
             ChildKind::Content(a) => a.has_damage(),
-            ChildKind::Hub(a) => a.has_damage(),
             ChildKind::Details(a) => a.has_damage(),
             ChildKind::Dialog(d) => d.has_damage(),
         }
@@ -593,7 +584,6 @@ impl ChildKind {
             ChildKind::Mods(a) => a.take_damage(),
             ChildKind::Versions(a) => a.take_damage(),
             ChildKind::Content(a) => a.take_damage(),
-            ChildKind::Hub(a) => a.take_damage(),
             ChildKind::Details(a) => a.take_damage(),
             ChildKind::Dialog(d) => d.take_damage(),
         }
@@ -606,7 +596,6 @@ impl ChildKind {
             ChildKind::Mods(a) => a.draw(canvas, text, fonts, region),
             ChildKind::Versions(a) => a.draw(canvas, text, fonts, region),
             ChildKind::Content(a) => a.draw(canvas, text, fonts, region),
-            ChildKind::Hub(a) => a.draw(canvas, text, fonts, region),
             ChildKind::Details(a) => a.draw(canvas, text, fonts, region),
             ChildKind::Dialog(d) => d.draw(canvas, text, fonts, region),
         }
@@ -620,7 +609,6 @@ impl ChildKind {
             ChildKind::Details(a) => a.mouse_move(ctx, x, y),
             ChildKind::Versions(a) => a.mouse_move(ctx, x, y),
             ChildKind::Content(a) => a.mouse_move(ctx, x, y),
-            ChildKind::Hub(a) => a.mouse_move(ctx, x, y),
             ChildKind::Dialog(d) => d.mouse_move(ctx, x, y),
         }
     }
@@ -633,7 +621,6 @@ impl ChildKind {
             ChildKind::Details(a) => a.mouse_leave(ctx),
             ChildKind::Versions(a) => a.mouse_leave(ctx),
             ChildKind::Content(a) => a.mouse_leave(ctx),
-            ChildKind::Hub(a) => a.mouse_leave(ctx),
             ChildKind::Dialog(d) => d.mouse_leave(ctx),
         }
     }
@@ -646,7 +633,6 @@ impl ChildKind {
             ChildKind::Details(a) => a.mouse_down(ctx, x, y, mods, now).into_iter().map(ChildEvent::Details).collect(),
             ChildKind::Versions(a) => a.mouse_down(ctx, x, y, mods, now).into_iter().map(ChildEvent::Versions).collect(),
             ChildKind::Content(a) => a.mouse_down(ctx, x, y, mods, now).into_iter().map(ChildEvent::Content).collect(),
-            ChildKind::Hub(a) => a.mouse_down(ctx, x, y, mods, now).into_iter().map(ChildEvent::Hub).collect(),
             ChildKind::Dialog(d) => d.mouse_down(ctx, x, y, mods, now).into_iter().map(ChildEvent::Dialog).collect(),
         }
     }
@@ -659,7 +645,6 @@ impl ChildKind {
             ChildKind::Details(a) => a.mouse_up(x, y).into_iter().map(ChildEvent::Details).collect(),
             ChildKind::Versions(a) => a.mouse_up(x, y).into_iter().map(ChildEvent::Versions).collect(),
             ChildKind::Content(a) => a.mouse_up(x, y).into_iter().map(ChildEvent::Content).collect(),
-            ChildKind::Hub(a) => a.mouse_up(x, y).into_iter().map(ChildEvent::Hub).collect(),
             ChildKind::Dialog(d) => d.mouse_up(x, y).into_iter().map(ChildEvent::Dialog).collect(),
         }
     }
@@ -671,7 +656,6 @@ impl ChildKind {
             ChildKind::Mods(a) => a.wheel(x, y, lines),
             ChildKind::Versions(a) => a.wheel(x, y, lines),
             ChildKind::Content(a) => a.wheel(x, y, lines),
-            ChildKind::Hub(a) => a.wheel(x, y, lines),
             ChildKind::Details(a) => a.wheel(x, y, lines),
             ChildKind::Dialog(d) => d.wheel(x, y, lines),
         }
@@ -684,7 +668,6 @@ impl ChildKind {
             ChildKind::Mods(a) => a.key(ctx, key, mods).into_iter().map(ChildEvent::Mods).collect(),
             ChildKind::Versions(a) => a.key(ctx, key, mods).into_iter().map(ChildEvent::Versions).collect(),
             ChildKind::Content(a) => a.key(ctx, key, mods).into_iter().map(ChildEvent::Content).collect(),
-            ChildKind::Hub(a) => a.key(ctx, key, mods).into_iter().map(ChildEvent::Hub).collect(),
             ChildKind::Details(a) => a.key(ctx, key, mods).into_iter().map(ChildEvent::Details).collect(),
             ChildKind::Dialog(d) => d.key(ctx, key, mods).into_iter().map(ChildEvent::Dialog).collect(),
         }
@@ -697,7 +680,6 @@ impl ChildKind {
             ChildKind::Mods(a) => a.tick_caret(),
             ChildKind::Versions(_) => false,
             ChildKind::Content(a) => a.tick_caret(),
-            ChildKind::Hub(_) => false,
             ChildKind::Details(_) => false,
             ChildKind::Dialog(d) => d.tick_caret(),
         }
@@ -710,7 +692,6 @@ impl ChildKind {
             ChildKind::Mods(a) => a.wants_blink(),
             ChildKind::Versions(_) => false,
             ChildKind::Content(a) => a.wants_blink(),
-            ChildKind::Hub(_) => false,
             ChildKind::Details(_) => false,
             ChildKind::Dialog(d) => d.wants_blink(),
         }
@@ -723,7 +704,6 @@ impl ChildKind {
             ChildKind::Mods(a) => a.wants_text_cursor(x, y),
             ChildKind::Versions(a) => { let _ = (a, x, y); false },
             ChildKind::Content(a) => a.wants_text_cursor(x, y),
-            ChildKind::Hub(a) => { let _ = (a, x, y); false },
             ChildKind::Details(_) => false,
             ChildKind::Dialog(d) => d.wants_text_cursor(x, y),
         }
@@ -878,8 +858,7 @@ impl App {
     fn make_texts(loc: &Localization) -> Texts {
         Texts {
             play: loc.t("btn_play"),
-            mods: loc.t("ic_mods"),
-            modpacks: loc.t("ic_modpacks"),
+            content_hint: loc.t("content_hint"),
             content: loc.t("btn_content"),
             open_folder: loc.t("btn_open_folder"),
             vault: loc.t("btn_vault"),
@@ -1141,6 +1120,10 @@ impl App {
                 let mut request = mod_browser::default_request(ContentSource::Modrinth, &instance);
                 request.kind = kind;
                 request.loader = 0;
+                if kind == ContentType::ModPack {
+                    // Un modpack trae su propia versión de Minecraft: no se filtra por la de la instancia elegida.
+                    request.mc_version.clear();
+                }
                 let current = instance.mc_version.clone();
                 let (client, proxy) = (HttpClient::from_settings(&self.app_settings), Mutex::new(self.proxy.clone()));
                 let paths = self.paths.clone();
@@ -1157,7 +1140,7 @@ impl App {
                 self.handle_content_event_any(ContentEvent::Search(request));
             }
             UserEvent::ContentMcVersions(list) => {
-                let current = self.content_info().map(|(_, i, _)| i.mc_version).unwrap_or_default();
+                let current = self.content_info().filter(|(_, _, k)| *k != ContentType::ModPack).map(|(_, i, _)| i.mc_version).unwrap_or_default();
                 if let Some((_, s)) = self.content_window() {
                     s.set_mc_versions(list, &current);
                 }
@@ -1189,6 +1172,21 @@ impl App {
                         }
                         Err(e) => s.set_message(&e),
                     }
+                }
+            }
+            UserEvent::ModpackInstalled(result) => {
+                self.installing = false;
+                let message = match &result {
+                    Ok((name, skipped)) if skipped.is_empty() => format!("Instancia creada: {name}. La primera vez que la juegues se descarga el juego."),
+                    Ok((name, skipped)) => format!("Instancia creada: {name}. {} archivo(s) hay que bajarlos a mano desde CurseForge: {}.", skipped.len(), skipped.iter().take(3).cloned().collect::<Vec<_>>().join(", ")),
+                    Err(e) => e.clone(),
+                };
+                if let Some((_, s)) = self.content_window() {
+                    s.set_busy(false);
+                    s.set_message(&message);
+                }
+                if let Ok((name, _)) = result {
+                    self.reload_instances(Some(name), None);
                 }
             }
             UserEvent::ContentStatus(text) => {
@@ -1464,11 +1462,6 @@ impl App {
                 MainEvent::Action(Action::Settings) => self.open_settings(),
                 MainEvent::Action(Action::Accounts) => self.open_accounts(),
                 MainEvent::Action(Action::Content) => {
-                    if self.selected_instance().is_some() && !self.pending.iter().any(|p| matches!(p, Pending::Hub)) && !self.children.iter().any(|c| matches!(c.kind, ChildKind::Hub(_))) {
-                        self.pending.push(Pending::Hub);
-                    }
-                }
-                MainEvent::Action(Action::Mods) => {
                     if !self.pending.iter().any(|p| matches!(p, Pending::Mods)) {
                         self.pending.push(Pending::Mods);
                     }
@@ -1751,11 +1744,6 @@ impl App {
                 Pending::Versions(project, mc, labels) => {
                     let title = project.clone();
                     (ChildKind::Versions(VersionScreen::new(self.ui_theme.clone(), &self.loc, &project, &mc, labels)), title)
-                }
-                Pending::Hub => {
-                    let Some(instance) = self.selected_instance() else { continue };
-                    let name = instance.name.clone();
-                    (ChildKind::Hub(ContentHubScreen::new(self.ui_theme.clone(), &self.loc, &name)), name)
                 }
                 Pending::Content(kind, world) => {
                     let Some(instance) = self.selected_instance().cloned() else { continue };
@@ -2237,14 +2225,37 @@ impl App {
                     }
                 });
             }
+            ContentEvent::SwitchKind(index) => self.switch_content_kind(id, index),
             ContentEvent::Details(project) => self.show_details(project),
-            ContentEvent::Install { source, project_id, title } => {
-                let _ = title;
+            ContentEvent::Install { source, project_id, title, name } => {
                 if self.installing {
                     return;
                 }
                 let no_worlds = self.loc.t("cb_no_worlds");
+                let defaults = (self.app_settings.default_ram_mb, self.app_settings.default_username.clone());
                 let Some((ctx, s)) = self.content_window() else { return };
+                if ctx.kind == ContentType::ModPack {
+                    s.set_busy(true);
+                    let (paths, key, proxy) = (self.paths.clone(), self.app_settings.curse_forge_api_key.clone(), Mutex::new(self.proxy.clone()));
+                    self.installing = true;
+                    std::thread::spawn(move || {
+                        let send = |event: UserEvent| {
+                            if let Ok(p) = proxy.lock() {
+                                let _ = p.send_event(event);
+                            }
+                        };
+                        let mut status = |t: &str| send(UserEvent::ContentStatus(t.to_string()));
+                        let result = match source {
+                            ContentSource::Modrinth => modpack_installer::install_modrinth(&paths, (defaults.0, &defaults.1), &project_id, &title, &name, &mut status),
+                            ContentSource::CurseForge => match project_id.parse::<i32>() {
+                                Ok(id) => modpack_installer::install_curseforge(&paths, (defaults.0, &defaults.1), &key, id, &title, &name, &mut status),
+                                Err(_) => Err("Número de proyecto inválido.".to_string()),
+                            },
+                        };
+                        send(UserEvent::ModpackInstalled(result));
+                    });
+                    return;
+                }
                 let Some(dir) = ctx.dir.clone() else {
                     s.set_message(&no_worlds);
                     return;
@@ -2378,6 +2389,13 @@ impl App {
         }
     }
 
+    /// El desplegable de tipos: se cierra esta ventana y se abre la del tipo elegido (Mods, packs o modpacks).
+    fn switch_content_kind(&mut self, id: WindowId, index: usize) {
+        let kind = proto_propio::content_screen::KINDS.get(index).copied().unwrap_or(ContentType::Mod);
+        self.close_child(id);
+        self.pending.push(if kind == ContentType::Mod { Pending::Mods } else { Pending::Content(kind, None) });
+    }
+
     /// Un evento de la ventana de Mods que no depende de cuál ventana lo mandó.
     fn handle_mods_event_any(&mut self, event: ModsEvent) {
         if let Some(id) = self.children.iter().find(|c| matches!(c.kind, ChildKind::Mods(_))).map(|c| c.win.window.id()) {
@@ -2457,6 +2475,7 @@ impl App {
                     }
                 }
             }
+            ModsEvent::SwitchKind(index) => self.switch_content_kind(id, index),
             ModsEvent::SortChanged(mode) => {
                 self.app_settings.mods_sort = mode;
                 let _ = settings::save(&self.paths, &self.app_settings);
@@ -2560,15 +2579,6 @@ impl App {
                 ChildEvent::Accounts(e) => self.handle_accounts_events(id, vec![e]),
                 ChildEvent::Mods(e) => self.handle_mods_event(id, e),
                 ChildEvent::Versions(e) => self.handle_version_event(id, e),
-                ChildEvent::Hub(e) => match e {
-                    HubEvent::DragWindow => self.drag_child(id),
-                    HubEvent::Minimize => self.minimize_all(),
-                    HubEvent::Close => self.close_child(id),
-                    HubEvent::Open(index) => {
-                        self.close_child(id);
-                        self.pending.push(Pending::Content(kind_at(index), None));
-                    }
-                },
                 ChildEvent::Content(e) => self.handle_content_event(id, e),
                 ChildEvent::Details(e) => match e {
                     DetailsEvent::LoadImage(slot, urls) => self.spawn_image(slot, urls),

@@ -2,6 +2,7 @@
 //! están los instalados de la instancia, para activarlos, desactivarlos, quitarlos o actualizarlos. No toca el disco ni internet:
 //! avisa con `ModsEvent`s y quien la maneja le devuelve datos con `set_rows`, `set_results` y `set_message`.
 
+use crate::content_screen::{kind_labels, KINDS};
 use crate::screen::TOP;
 use velin_core::models::content::{ContentProject, ContentSource, ContentType};
 use velin_core::services::mod_browser::{self, SearchPage, SearchRequest};
@@ -23,6 +24,7 @@ const ID_NEXT: &str = "next";
 const ID_VERSION: &str = "version";
 const ID_DETAILS: &str = "details";
 
+const ID_TYPE: &str = "type";
 const ID_SOURCE: &str = "source";
 const ID_QUERY: &str = "query";
 const ID_SEARCH: &str = "search";
@@ -56,6 +58,8 @@ pub enum ModsEvent {
     LoadCategories(ContentSource),
     /// Se eligió otro orden para los instalados (el modo de `mod_list_view`).
     SortChanged(String),
+    /// Se eligió otro tipo de contenido en el desplegable (posición en `KINDS`).
+    SwitchKind(usize),
 }
 
 pub struct ModsScreen {
@@ -81,7 +85,6 @@ pub struct ModsScreen {
     /// El nombre de la instancia cuyos mods se están viendo.
     pub instance: String,
     off_mark: String,
-    installed_label: String,
     local_label: String,
     pinned_label: String,
     delete_label: String,
@@ -138,13 +141,13 @@ impl ModsScreen {
         form.add(ID_FOLDER, button(r(12.0, 446.0, 410.0, 32.0), &loc.t("btn_open_folder")));
 
         // Derecha: los instalados.
-        form.add_text(r(438.0, 14.0, 340.0, 20.0), &loc.t("lbl_installed_mods"), 13.0, false, false, false);
-        let mut filter = TextBox::new(r(438.0, 40.0, 176.0, 24.0), "");
+        form.add(ID_TYPE, Control::Drop(Dropdown::new(r(438.0, 12.0, 340.0, 26.0), kind_labels(loc), 0)));
+        let mut filter = TextBox::new(r(438.0, 44.0, 176.0, 24.0), "");
         filter.placeholder = loc.t("installed_filter_hint");
         form.add(ID_FILTER, Control::Text(filter));
         let sorts: Vec<String> = ["sort_mods_az", "sort_mods_recent", "sort_mods_oldest", "sort_mods_enabled", "sort_mods_disabled"].iter().map(|k| loc.t(k)).collect();
         let selected = view::MODES.iter().position(|m| *m == sort_mode).unwrap_or(0);
-        form.add(ID_SORT, Control::Drop(Dropdown::new(r(620.0, 40.0, 158.0, 24.0), sorts, selected)));
+        form.add(ID_SORT, Control::Drop(Dropdown::new(r(620.0, 44.0, 158.0, 24.0), sorts, selected)));
         let delete_label = loc.t("btn_remove_arrow");
         form.add(ID_DELETE, button(r(438.0, 408.0, 90.0, 32.0), &delete_label));
         form.add(ID_TOGGLE, button(r(534.0, 408.0, 126.0, 32.0), &loc.t("btn_toggle_mod")));
@@ -154,7 +157,7 @@ impl ModsScreen {
         let mut screen = ModsScreen {
             form,
             results: ListView::new(r(12.0, 76.0, 410.0, 298.0), Vec::new()),
-            installed: ListView::new(r(438.0, 70.0, 340.0, 330.0), Vec::new()),
+            installed: ListView::new(r(438.0, 74.0, 340.0, 326.0), Vec::new()),
             title: TitleBar::new(&format!("Mods · {instance}"), MODS_SIZE.0, Some(RgbaImage::velin_icon())),
             rows: Vec::new(),
             shown: Vec::new(),
@@ -170,7 +173,6 @@ impl ModsScreen {
             sort_mode: sort_mode.to_string(),
             instance: instance.to_string(),
             off_mark: loc.t("mod_off"),
-            installed_label: loc.t("lbl_installed_mods"),
             local_label: loc.t("local_mod"),
             pinned_label: loc.t("mod_pinned"),
             delete_label,
@@ -350,8 +352,6 @@ impl ModsScreen {
     /// Los textos sueltos de la ventana: el título de los instalados, la página y el aviso de abajo.
     fn rebuild_labels(&mut self) {
         self.form.labels_clear();
-        let title = self.installed_label.clone();
-        self.form.add_text(r(438.0, 14.0, 340.0, 20.0), &title, 13.0, false, false, false);
         if !self.hits.is_empty() {
             let label = self.pager_template.replace("{0}", &(self.page + 1).to_string()).replace("{1}", &self.total_pages.to_string());
             self.form.add_text(r(58.0, 381.0, 318.0, 20.0), &label, 12.0, true, false, false);
@@ -408,6 +408,12 @@ impl ModsScreen {
         let mut out = Vec::new();
         for event in events {
             match event {
+                FormEvent::Changed(id) if id == ID_TYPE => {
+                    let index = self.form.selected(ID_TYPE).unwrap_or(0).min(KINDS.len() - 1);
+                    if index != 0 {
+                        out.push(ModsEvent::SwitchKind(index));
+                    }
+                }
                 FormEvent::Changed(id) if id == ID_FILTER => self.refresh_installed(None),
                 FormEvent::Changed(id) if id == ID_SORT => {
                     let mode = view::MODES[self.form.selected(ID_SORT).unwrap_or(0).min(view::MODES.len() - 1)];

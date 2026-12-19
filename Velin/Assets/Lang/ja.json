@@ -466,5 +466,6 @@
   "help_flags": "ゲームを滑らかにするJavaの設定です。",
   "help_proxy": "ネットワークで必要な場合のみ。形式: サーバー:ポート",
   "help_cache": "一時ファイルを削除します。ワールドは残ります。",
-  "chk_animations": "アニメーション"
+  "chk_animations": "アニメーション",
+  "content_hint": "Mod、テクスチャ、シェーダーなど"
 }

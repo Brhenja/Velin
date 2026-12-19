@@ -329,7 +329,10 @@ impl DetailsScreen {
                         let (w, h) = (image.width as f32 * scale, image.height as f32 * scale);
                         canvas.draw_image(image, Rect::new(area.x + (area.w - w) / 2.0, area.y + (area.h - h) / 2.0, w, h));
                     }
-                    Some(Some(None)) | None => {}
+                    Some(Some(None)) => {
+                        text.draw(canvas, fonts.plain, "No se pudo cargar esta imagen.", area.x + 12.0, area.y + 12.0, 12.0, theme.text);
+                    }
+                    None => {}
                     Some(None) => {
                         let at = Rect::new(area.x + 12.0, area.y + 12.0, 300.0, 20.0);
                         text.draw(canvas, fonts.plain, &self.loading_text, at.x, at.y, 12.0, theme.text);

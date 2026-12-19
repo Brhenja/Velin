@@ -11,6 +11,8 @@ use velin_ui::{
 
 pub const CONTENT_SIZE: (f32, f32) = (800.0, 486.0 + TOP);
 
+const ID_TYPE: &str = "type";
+const ID_NAME: &str = "name";
 const ID_SOURCE: &str = "source";
 const ID_QUERY: &str = "query";
 const ID_SEARCH: &str = "search";
@@ -32,10 +34,13 @@ pub enum ContentEvent {
     Close,
     Search(SearchRequest),
     LoadCategories(ContentSource),
-    Install { source: ContentSource, project_id: String, title: String },
+    /// `name` es el nombre de la instancia nueva (solo modpacks).
+    Install { source: ContentSource, project_id: String, title: String, name: String },
     Details(ContentProject),
     Remove(String),
     OpenFolder,
+    /// Se eligió otro tipo de contenido en el desplegable (posición en `KINDS`).
+    SwitchKind(usize),
     /// Se eligió otro mundo (solo datapacks).
     WorldChanged(String),
 }
@@ -56,11 +61,12 @@ pub struct ContentScreen {
     pager_template: String,
     message: String,
     remove_label: String,
-    installed_label: String,
     worlds: Vec<String>,
     confirming: bool,
     busy: bool,
     pub kind: ContentType,
+    pack_note: String,
+    pack_name_label: String,
     /// El nombre de la instancia.
     pub instance: String,
 }
@@ -77,12 +83,22 @@ fn message_area() -> Rect {
     r(12.0, 452.0, 766.0, 20.0)
 }
 
+/// Los tipos de contenido, en el orden del desplegable de la ventana.
+pub const KINDS: [ContentType; 5] = [ContentType::Mod, ContentType::ResourcePack, ContentType::Shader, ContentType::DataPack, ContentType::ModPack];
+
+/// Los textos del desplegable de tipos.
+pub fn kind_labels(loc: &Localization) -> Vec<String> {
+    ["ic_mods", "ic_resourcepacks", "ic_shaders", "ic_datapacks", "ic_modpacks"].iter().map(|k| loc.t(k)).collect()
+}
+
 /// El nombre del tipo, en el idioma elegido.
 pub fn kind_name(loc: &Localization, kind: ContentType) -> String {
     loc.t(match kind {
         ContentType::Shader => "kind_shader",
         ContentType::DataPack => "kind_datapack",
-        _ => "kind_resourcepack",
+        ContentType::ModPack => "ic_modpacks",
+        ContentType::Mod => "ic_mods",
+        ContentType::ResourcePack => "kind_resourcepack",
     })
 }
 
@@ -92,6 +108,7 @@ impl ContentScreen {
         form.animate = true;
         let button = |rect: Rect, label: &str| Control::Button(Button::new(rect, label, ButtonStyle::Normal).with_font_size(13.0));
         let is_data = kind == ContentType::DataPack;
+        let is_pack_kind = kind == ContentType::ModPack;
         let sources = if is_data { vec!["Modrinth".to_string()] } else { vec!["Modrinth".to_string(), "CurseForge".to_string()] };
         form.add(ID_SOURCE, Control::Drop(Dropdown::new(r(12.0, 12.0, 130.0, 26.0), sources, 0)));
         form.add(ID_QUERY, Control::Text(TextBox::new(r(148.0, 12.0, 180.0, 26.0), "")));
@@ -105,17 +122,24 @@ impl ContentScreen {
         form.add(ID_INSTALL, button(r(12.0, 408.0, 200.0, 32.0), &loc.t("btn_install_arrow")));
         form.add(ID_DETAILS, button(r(218.0, 408.0, 204.0, 32.0), &loc.t("btn_details")));
         let remove_label = loc.t("btn_remove_arrow");
-        form.add(ID_REMOVE, button(r(438.0, 408.0, 110.0, 32.0), &remove_label));
-        form.add(ID_FOLDER, button(r(556.0, 408.0, 222.0, 32.0), &loc.t("cb_open_folder")));
+        let is_pack = kind == ContentType::ModPack;
+        form.add(ID_TYPE, Control::Drop(Dropdown::new(r(438.0, 12.0, 340.0, 26.0), kind_labels(loc), KINDS.iter().position(|k| *k == kind).unwrap_or(0))));
+        if is_pack {
+            // Los modpacks no tienen "instalados": a la derecha se ve el elegido y el nombre de la instancia que se va a crear.
+            form.add(ID_NAME, Control::Text(TextBox::new(r(438.0, 70.0, 340.0, 26.0), "")));
+        } else {
+            form.add(ID_REMOVE, button(r(438.0, 408.0, 110.0, 32.0), &remove_label));
+            form.add(ID_FOLDER, button(r(556.0, 408.0, 222.0, 32.0), &loc.t("cb_open_folder")));
+        }
         let start = initial_world.and_then(|w| worlds.iter().position(|x| x == w)).unwrap_or(0);
         if is_data {
-            form.add(ID_WORLD, Control::Drop(Dropdown::new(r(500.0, 12.0, 278.0, 26.0), worlds.clone(), start)));
+            form.add(ID_WORLD, Control::Drop(Dropdown::new(r(438.0, 44.0, 340.0, 26.0), worlds.clone(), start)));
         }
-        let title = loc.t("cb_title").replace("{0}", &kind_name(loc, kind)).replace("{1}", instance).replace("{2}", mc_version);
+        let title = if is_pack_kind { loc.t("mp_title") } else { loc.t("cb_title").replace("{0}", &kind_name(loc, kind)).replace("{1}", instance).replace("{2}", mc_version) };
         let mut screen = ContentScreen {
             form,
             results: ListView::new(r(12.0, 76.0, 410.0, 298.0), Vec::new()),
-            installed: ListView::new(r(438.0, 48.0, 340.0, 352.0), Vec::new()),
+            installed: ListView::new(if is_data { r(438.0, 76.0, 340.0, 324.0) } else { r(438.0, 44.0, 340.0, 356.0) }, Vec::new()),
             title: TitleBar::new(&title, CONTENT_SIZE.0, Some(RgbaImage::velin_icon())),
             hits: Vec::new(),
             names: Vec::new(),
@@ -128,11 +152,12 @@ impl ContentScreen {
             pager_template: loc.t("pager_label"),
             message: String::new(),
             remove_label,
-            installed_label: if is_data { loc.t("cb_world") } else { loc.t("cb_installed") },
             worlds,
             confirming: false,
             busy: false,
             kind,
+            pack_note: loc.t("mp_note"),
+            pack_name_label: loc.t("lbl_name"),
             instance: instance.to_string(),
         };
         screen.set_installed(Vec::new());
@@ -260,11 +285,14 @@ impl ContentScreen {
 
     fn rebuild_labels(&mut self) {
         self.form.labels_clear();
-        if self.kind != ContentType::DataPack {
-            let title = self.installed_label.clone();
-            self.form.add_text(r(438.0, 18.0, 340.0, 20.0), &title, 13.0, false, false, false);
-        } else {
-            self.form.add_text(r(438.0, 18.0, 60.0, 20.0), &self.installed_label.clone(), 13.0, false, false, false);
+        if self.kind == ContentType::ModPack {
+            let name_label = self.pack_name_label.clone();
+            self.form.add_text(r(438.0, 48.0, 340.0, 20.0), &name_label, 12.0, true, false, false);
+            let about = match self.hit() {
+                Some(h) => format!("{}\n{}\n\n{}", h.title, h.author, h.description),
+                None => self.pack_note.clone(),
+            };
+            self.form.add_text(r(438.0, 106.0, 340.0, 290.0), &about, 12.0, false, false, true);
         }
         if !self.hits.is_empty() {
             let label = self.pager_template.replace("{0}", &(self.page + 1).to_string()).replace("{1}", &self.total_pages.to_string());
@@ -330,6 +358,12 @@ impl ContentScreen {
                         out.push(ContentEvent::Search(self.request(0)));
                     }
                 }
+                FormEvent::Changed(id) if id == ID_TYPE => {
+                    let index = self.form.selected(ID_TYPE).unwrap_or(0).min(KINDS.len() - 1);
+                    if KINDS[index] != self.kind {
+                        out.push(ContentEvent::SwitchKind(index));
+                    }
+                }
                 FormEvent::Changed(id) if id == ID_WORLD => out.extend(self.world().map(ContentEvent::WorldChanged)),
                 FormEvent::Activated(id) => match id.as_str() {
                     ID_SEARCH => out.push(ContentEvent::Search(self.request(0))),
@@ -337,7 +371,8 @@ impl ContentScreen {
                     ID_NEXT => out.push(ContentEvent::Search(self.request(self.page + 1))),
                     ID_INSTALL => {
                         if let Some(h) = self.hit() {
-                            out.push(ContentEvent::Install { source: h.source, project_id: h.id.clone(), title: h.title.clone() });
+                            let name = self.form.text_of(ID_NAME).unwrap_or_default().trim().to_string();
+                            out.push(ContentEvent::Install { source: h.source, project_id: h.id.clone(), title: h.title.clone(), name });
                         }
                     }
                     ID_DETAILS => out.extend(self.hit().cloned().map(ContentEvent::Details)),
@@ -386,6 +421,12 @@ impl ContentScreen {
             if let Some(row) = self.results.row_at(x, y) {
                 self.results.selected = Some(row);
                 self.apply_enabled();
+                if self.kind == ContentType::ModPack {
+                    if let Some(title) = self.hit().map(|h| h.title.clone()) {
+                        self.form.set_text(ID_NAME, &title);
+                    }
+                    self.rebuild_labels();
+                }
                 return Vec::new();
             }
             if let Some(row) = self.installed.row_at(x, y) {

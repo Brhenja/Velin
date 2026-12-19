@@ -29,6 +29,8 @@ impl RgbaImage {
             Self::decode_png(bytes)?
         } else if bytes.starts_with(&[0xFF, 0xD8]) {
             Self::decode_jpeg(bytes)?
+        } else if bytes.len() > 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+            Self::decode_webp(bytes)?
         } else {
             return None;
         };
@@ -52,6 +54,15 @@ impl RgbaImage {
             png::ColorType::Indexed => return None,
         }
         RgbaImage::from_rgba(w, h, rgba)
+    }
+
+    fn decode_webp(bytes: &[u8]) -> Option<RgbaImage> {
+        let mut decoder = image_webp::WebPDecoder::new(std::io::Cursor::new(bytes)).ok()?;
+        let (w, h) = decoder.dimensions();
+        let mut buffer = vec![0u8; decoder.output_buffer_size()?];
+        decoder.read_image(&mut buffer).ok()?;
+        let rgba = if decoder.has_alpha() { buffer } else { buffer.chunks_exact(3).flat_map(|p| [p[0], p[1], p[2], 255]).collect() };
+        RgbaImage::from_rgba(w as usize, h as usize, rgba)
     }
 
     fn decode_jpeg(bytes: &[u8]) -> Option<RgbaImage> {
@@ -161,5 +172,10 @@ mod decode_tests {
         let small = image.shrunk_to(1);
         assert_eq!((small.width, small.height), (1, 1));
         assert!(RgbaImage::decode(b"RIFFxxxxWEBP", 100).is_none());
+        // WebP: se arma con el codificador de la propia librería (sin pérdida) y se lee de vuelta.
+        let mut webp = Vec::new();
+        image_webp::WebPEncoder::new(&mut webp).encode(&[10, 20, 30, 255, 40, 50, 60, 255], 2, 1, image_webp::ColorType::Rgba8).unwrap();
+        let back = RgbaImage::decode(&webp, 100).unwrap();
+        assert_eq!((back.width, back.height, &back.rgba[..4]), (2, 1, &[10u8, 20, 30, 255][..]));
     }
 }

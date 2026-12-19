@@ -24,6 +24,8 @@ pub struct ModrinthVersion {
     pub id: String,
     pub name: String,
     pub version_number: String,
+    /// "release", "beta" o "alpha".
+    pub version_type: String,
     pub game_versions: Vec<String>,
     pub loaders: Vec<String>,
     pub files: Vec<ModrinthFile>,
