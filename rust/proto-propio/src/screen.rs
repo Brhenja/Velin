@@ -401,11 +401,6 @@ impl MainScreen {
         self.form.mark(rect(0.0, 384.0, 330.0, 30.0));
     }
 
-    pub fn set_title(&mut self, title: &str) {
-        self.title.title = title.to_string();
-        self.form.mark(self.title.rect());
-    }
-
     /// Cambia las instancias que se muestran, tratando de dejar elegida la fila `selected`.
     pub fn set_cards(&mut self, cards: Vec<String>, selected: Option<usize>) {
         let rect = self.list.rect;
@@ -505,15 +500,6 @@ impl MainScreen {
                 d.enabled = !busy;
                 d.close_list();
             }
-        }
-    }
-
-    pub fn label_of(&self, action: Action) -> String {
-        match action {
-            Action::Add => "+".to_string(),
-            Action::Remove => "−".to_string(),
-            Action::Gear => "⚙".to_string(),
-            other => ACTIONS.iter().find(|(a, _)| *a == other).map(|(_, id)| id.to_string()).unwrap_or_default(),
         }
     }
 

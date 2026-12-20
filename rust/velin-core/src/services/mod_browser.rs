@@ -5,6 +5,7 @@ use crate::models::content::{ContentProject, ContentSource, ContentType};
 use crate::models::curseforge::CfFile;
 use crate::models::instance::Instance;
 use crate::models::modrinth::ModrinthVersion;
+use crate::services::curseforge_api::{CLASS_DATAPACKS, CLASS_MODPACKS, CLASS_MODS, CLASS_RESOURCE_PACKS, CLASS_SHADERS};
 use crate::services::mod_installer::{cf_loader_type, loader_name, CurseForge, Modrinth};
 
 /// Cuántos resultados trae cada página.
@@ -119,12 +120,18 @@ pub fn modrinth_type(kind: ContentType) -> &'static str {
 /// La clase (classId) en CurseForge.
 pub fn curseforge_class(kind: ContentType) -> i32 {
     match kind {
-        ContentType::Mod => 6,
-        ContentType::ModPack => 4471,
-        ContentType::ResourcePack => 12,
-        ContentType::Shader => 6552,
-        ContentType::DataPack => 6945,
+        ContentType::Mod => CLASS_MODS,
+        ContentType::ModPack => CLASS_MODPACKS,
+        ContentType::ResourcePack => CLASS_RESOURCE_PACKS,
+        ContentType::Shader => CLASS_SHADERS,
+        ContentType::DataPack => CLASS_DATAPACKS,
     }
+}
+
+/// Cuántas páginas hay para ese total de resultados (CurseForge no deja pasar de los primeros 10.000).
+pub fn total_pages(total: i64) -> usize {
+    let reachable = total.clamp(0, 10_000) as usize;
+    reachable.div_ceil(PAGE_SIZE as usize).max(1)
 }
 
 /// CurseForge solo deja pedir hasta el resultado 10000; y si no informa bien el total, una página llena hace pensar que hay otra.
@@ -245,6 +252,12 @@ mod tests {
         assert_eq!(corrected_total(0, 0, &page(30)), 31);
         assert_eq!(corrected_total(0, 30, &page(12)), 42);
         assert_eq!(corrected_total(2_000_000, 0, &page(30)), 9_990);
+    }
+
+    #[test]
+    fn paginas_de_resultados() {
+        assert_eq!((total_pages(0), total_pages(30), total_pages(31), total_pages(95)), (1, 1, 2, 4));
+        assert_eq!(total_pages(50_000), 334);
     }
 
     #[test]

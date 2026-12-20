@@ -31,7 +31,7 @@ jobs:
       # Primero lo más rápido: si hay errores de compilación, se ven acá con mensajes cortos.
       - name: cargo check
         working-directory: rust
-        run: cargo check --workspace --exclude velin-cli --all-targets --message-format short
+        run: cargo check --workspace --all-targets --message-format short
 
       - name: Pruebas (núcleo, interfaz propia y prototipo propio)
         working-directory: rust

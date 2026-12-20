@@ -1,4 +1,3 @@
-use super::instance::ModLoader;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ContentSource {
@@ -105,73 +104,6 @@ impl ContentVersion {
     }
 }
 
-/// Una página de resultados de búsqueda (las dos fuentes se recorren por páginas).
-#[derive(Debug, Clone, PartialEq)]
-pub struct ContentPage {
-    pub items: Vec<ContentProject>,
-    /// Desde 0.
-    pub page: i32,
-    pub page_size: i32,
-    /// Total de resultados que informa la fuente.
-    pub total: i32,
-}
-
-impl ContentPage {
-    /// CurseForge no deja pasar de los primeros 10.000 resultados (index + pageSize <= 10000).
-    pub const MAX_REACHABLE: i32 = 10000;
-
-    pub fn new() -> ContentPage {
-        ContentPage { items: Vec::new(), page: 0, page_size: 30, total: 0 }
-    }
-
-    pub fn total_pages(&self) -> i32 {
-        if self.page_size <= 0 {
-            return 1;
-        }
-        let reachable = self.total.min(Self::MAX_REACHABLE);
-        ((reachable + self.page_size - 1) / self.page_size).max(1)
-    }
-
-    pub fn has_previous(&self) -> bool {
-        self.page > 0
-    }
-
-    pub fn has_next(&self) -> bool {
-        self.page + 1 < self.total_pages()
-    }
-}
-
-impl Default for ContentPage {
-    fn default() -> Self {
-        ContentPage::new()
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum ContentSort {
-    #[default]
-    Relevance,
-    Downloads,
-    Newest,
-    Updated,
-}
-
-/// Filtros del buscador. None = "cualquiera".
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct ContentFilter {
-    pub sort: ContentSort,
-    /// Modrinth: nombre de la categoría; CurseForge: id numérico.
-    pub category_id: Option<String>,
-    pub mc_version: Option<String>,
-    pub loader: Option<ModLoader>,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct ContentCategory {
-    pub id: String,
-    pub name: String,
-}
-
 /// 1234567 -> "1.234.567" (o con la coma, según el idioma). Los negativos conservan el signo.
 pub fn format_thousands(value: i64, sep: char) -> String {
     let digits = value.unsigned_abs().to_string();
@@ -199,23 +131,6 @@ mod tests {
         assert_eq!(format_thousands(1000, '.'), "1.000");
         assert_eq!(format_thousands(1234567, ','), "1,234,567");
         assert_eq!(format_thousands(-1234567, '.'), "-1.234.567");
-    }
-
-    #[test]
-    fn paginas_de_resultados() {
-        let mut p = ContentPage::new();
-        p.total = 95;
-        assert_eq!(p.total_pages(), 4);
-        assert!(!p.has_previous() && p.has_next());
-        p.page = 3;
-        assert!(p.has_previous() && !p.has_next());
-
-        p.total = 0;
-        assert_eq!(p.total_pages(), 1);
-        p.total = 50_000; // CurseForge no deja pasar de 10.000
-        assert_eq!(p.total_pages(), 334);
-        p.page_size = 0;
-        assert_eq!(p.total_pages(), 1);
     }
 
     #[test]

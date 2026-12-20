@@ -50,31 +50,6 @@ impl VersionScreen {
         screen
     }
 
-    pub fn set_theme(&mut self, theme: UiTheme) {
-        self.form.theme = theme;
-        self.form.mark_all(window_rect());
-    }
-
-    pub fn has_damage(&self) -> bool {
-        self.form.has_damage()
-    }
-
-    pub fn take_damage(&mut self) -> Option<Rect> {
-        self.form.take_damage()
-    }
-
-    pub fn mark_all(&mut self) {
-        self.form.mark_all(window_rect());
-    }
-
-    pub fn animating(&self) -> bool {
-        self.form.animating()
-    }
-
-    pub fn tick(&mut self, dt: f32) -> bool {
-        self.form.tick(dt)
-    }
-
     fn convert(&mut self, events: Vec<FormEvent>) -> Vec<VersionEvent> {
         let mut out = Vec::new();
         for event in events {
@@ -150,3 +125,5 @@ impl VersionScreen {
         });
     }
 }
+
+crate::form_screen_basics!(VersionScreen);

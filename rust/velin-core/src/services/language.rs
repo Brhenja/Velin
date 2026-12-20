@@ -272,11 +272,6 @@ impl Localization {
         &self.lang
     }
 
-    /// Alfabetos que las fuentes medievales no cubren (ruso, chino, japonés, coreano, turco, polaco...).
-    pub fn uses_system_font(&self) -> bool {
-        needs_system_font(&self.lang)
-    }
-
     pub fn t(&self, key: &str) -> String {
         if let Some(v) = self.current.get(key) {
             return v.clone();

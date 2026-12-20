@@ -127,35 +127,6 @@ impl AccountsScreen {
         self.form.mark(window_rect());
     }
 
-    pub fn set_theme(&mut self, theme: UiTheme) {
-        self.form.theme = theme;
-        self.form.mark_all(window_rect());
-    }
-
-    pub fn has_damage(&self) -> bool {
-        self.form.has_damage()
-    }
-
-    pub fn take_damage(&mut self) -> Option<Rect> {
-        self.form.take_damage()
-    }
-
-    pub fn mark_all(&mut self) {
-        self.form.mark_all(window_rect());
-    }
-
-    pub fn wants_blink(&self) -> bool {
-        false
-    }
-
-    pub fn tick_caret(&mut self) -> bool {
-        false
-    }
-
-    pub fn wants_text_cursor(&self, _x: f32, _y: f32) -> bool {
-        false
-    }
-
     fn convert(&mut self, events: Vec<FormEvent>) -> Vec<AccountsEvent> {
         let mut out = Vec::new();
         for event in events {
@@ -172,14 +143,6 @@ impl AccountsScreen {
             }
         }
         out
-    }
-
-    pub fn animating(&self) -> bool {
-        self.form.animating()
-    }
-
-    pub fn tick(&mut self, dt: f32) -> bool {
-        self.form.tick(dt)
     }
 
     pub fn mouse_move(&mut self, ctx: &mut TextCtx, x: f32, y: f32) {
@@ -281,6 +244,8 @@ impl AccountsScreen {
         });
     }
 }
+
+crate::form_screen_basics!(AccountsScreen);
 
 #[cfg(test)]
 mod tests {

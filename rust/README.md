@@ -66,27 +66,11 @@ Lo que sigue (por tandas, cada una se verifica en Actions antes de pasar a la si
 - [ ] Menús contextuales, diálogos, barra de progreso y las demás ventanas de Velin
 - [ ] Idiomas con alfabetos no latinos (coreano, japonés, chino, ruso...): se pueden dejar para después o sacar si complican; con español e inglés alcanza
 
-## velin-cli (arrancar Minecraft sin interfaz)
-
-Ejecutable de consola para probar de punta a punta lo que ya hay en `velin-core`. Actions ya no lo compila ni lo prueba (el código queda en el repo). Usa la
-carpeta `data/` de al lado del `.exe` o la de la variable `VELIN_BASE_DIR` (para compartir datos con Velin 1.x).
-
-```
-velin-cli ayuda
-velin-cli cuenta-offline Notch          # o: velin-cli cuenta-microsoft
-velin-cli crear Prueba 1.21.1           # o: crear Prueba 1.21.1 fabric
-velin-cli jugar Prueba
-velin-cli log Prueba
-```
-
-- [x] Cuentas: `account_manager`, `microsoft_auth` (código de dispositivo), `secret_protector` (DPAPI en Windows; en Linux falta el llavero)
-- [ ] Login de Microsoft por navegador (PKCE), como en el C#
-
 ## Ventana principal (tanda 9)
 
 `proto-propio` ahora es la ventana de Velin 2.0: sin bordes de Windows, con barra de título propia (ícono, minimizar, cerrar), degradé de
 fondo, botones con íconos, lista de instancias reales (orden y grupo de `settings.json`), cuenta, barra de progreso, estado y Cancelar.
-"Jugar" (o doble clic / Enter) prepara y arranca Minecraft en un hilo aparte, con el mismo núcleo que usa `velin-cli`.
+"Jugar" (o doble clic / Enter) prepara y arranca Minecraft en un hilo aparte.
 Todavía sin pantalla: crear/borrar instancias, mods, modpacks, contenido, vault y cuentas (el estado lo dice).
 
 ## Slint

@@ -168,6 +168,17 @@ fn translate_key(event: &KeyEvent, mods: Modifiers) -> Option<Key> {
 const BLINK: Duration = Duration::from_millis(530);
 const IDLE_TRIM: Duration = Duration::from_secs(2);
 
+/// Para avisarle a la ventana desde otro hilo (cada hilo se lleva su propia copia).
+struct Notifier(Mutex<EventLoopProxy<UserEvent>>);
+
+impl Notifier {
+    fn send(&self, event: UserEvent) {
+        if let Ok(proxy) = self.0.lock() {
+            let _ = proxy.send_event(event);
+        }
+    }
+}
+
 /// Lo que los hilos de fondo (el que prepara y lanza el juego) le cuentan a la ventana.
 enum UserEvent {
     Message(String),
@@ -466,65 +477,145 @@ struct Win {
     fade: Option<f32>,
 }
 
-/// El contenido de una ventana hija (Ajustes o una ventanita).
-enum ChildKind {
-    Settings(SettingsScreen),
-    Accounts(AccountsScreen),
-    Mods(ModsScreen),
-    Versions(VersionScreen),
-    Content(ContentScreen),
-    Details(DetailsScreen),
-    Dialog(DialogScreen),
-}
-
-impl ChildKind {
-    fn animating(&self) -> bool {
-        match self {
-            ChildKind::Settings(s) => s.animating(),
-            ChildKind::Accounts(a) => a.animating(),
-            ChildKind::Mods(a) => a.animating(),
-            ChildKind::Versions(a) => a.animating(),
-            ChildKind::Content(a) => a.animating(),
-            ChildKind::Details(a) => a.animating(),
-            ChildKind::Dialog(d) => d.animating(),
-        }
+/// Lo que toda ventana hija responde igual aunque no lo implemente: sin cajas de texto no hay cursor que parpadee.
+/// (Si la pantalla tiene su propio método con ese nombre, es el que se usa.)
+trait ChildDefaults {
+    fn wants_blink(&self) -> bool {
+        false
     }
-
-    fn tick(&mut self, dt: f32) {
-        match self {
-            ChildKind::Settings(s) => {
-                s.tick(dt);
-            }
-            ChildKind::Accounts(a) => {
-                a.tick(dt);
-            }
-            ChildKind::Mods(a) => {
-                a.tick(dt);
-            }
-            ChildKind::Versions(a) => {
-                a.tick(dt);
-            }
-            ChildKind::Content(a) => {
-                a.tick(dt);
-            }
-            ChildKind::Details(a) => {
-                a.tick(dt);
-            }
-            ChildKind::Dialog(d) => {
-                d.tick(dt);
-            }
-        }
+    fn tick_caret(&mut self) -> bool {
+        false
+    }
+    fn wants_text_cursor(&self, _x: f32, _y: f32) -> bool {
+        false
     }
 }
 
-enum ChildEvent {
-    Settings(SettingsEvent),
-    Accounts(AccountsEvent),
-    Mods(ModsEvent),
-    Versions(VersionEvent),
-    Content(ContentEvent),
-    Details(DetailsEvent),
-    Dialog(DialogEvent),
+impl<T> ChildDefaults for T {}
+
+/// Define las ventanas hijas: el enum con el contenido de cada una, el enum con sus eventos y los métodos que reparten cada
+/// llamada a la pantalla que corresponda. Una ventana nueva se agrega con una sola línea.
+macro_rules! child_screens {
+    ($($variant:ident($screen:ty, $event:ty, |$s:ident| $size:expr)),* $(,)?) => {
+        /// El contenido de una ventana hija (Ajustes o una ventanita).
+        enum ChildKind {
+            $($variant($screen)),*
+        }
+
+        enum ChildEvent {
+            $($variant($event)),*
+        }
+
+        impl ChildKind {
+            fn size(&self) -> (f32, f32) {
+                match self {
+                    $(ChildKind::$variant($s) => $size),*
+                }
+            }
+
+            fn animating(&self) -> bool {
+                match self {
+                    $(ChildKind::$variant(s) => s.animating()),*
+                }
+            }
+
+            fn tick(&mut self, dt: f32) {
+                match self {
+                    $(ChildKind::$variant(s) => {
+                        s.tick(dt);
+                    }),*
+                }
+            }
+
+            fn mark_all(&mut self) {
+                match self {
+                    $(ChildKind::$variant(s) => s.mark_all()),*
+                }
+            }
+
+            fn has_damage(&self) -> bool {
+                match self {
+                    $(ChildKind::$variant(s) => s.has_damage()),*
+                }
+            }
+
+            fn take_damage(&mut self) -> Option<Rect> {
+                match self {
+                    $(ChildKind::$variant(s) => s.take_damage()),*
+                }
+            }
+
+            fn draw(&self, canvas: &mut Canvas, text: &mut TextEngine, fonts: UiFonts, region: Option<Rect>) {
+                match self {
+                    $(ChildKind::$variant(s) => s.draw(canvas, text, fonts, region)),*
+                }
+            }
+
+            fn mouse_move(&mut self, ctx: &mut TextCtx, x: f32, y: f32) {
+                match self {
+                    $(ChildKind::$variant(s) => s.mouse_move(ctx, x, y)),*
+                }
+            }
+
+            fn mouse_leave(&mut self, ctx: &mut TextCtx) {
+                match self {
+                    $(ChildKind::$variant(s) => s.mouse_leave(ctx)),*
+                }
+            }
+
+            fn mouse_down(&mut self, ctx: &mut TextCtx, x: f32, y: f32, mods: Modifiers, now: u64) -> Vec<ChildEvent> {
+                match self {
+                    $(ChildKind::$variant(s) => s.mouse_down(ctx, x, y, mods, now).into_iter().map(ChildEvent::$variant).collect()),*
+                }
+            }
+
+            fn mouse_up(&mut self, x: f32, y: f32) -> Vec<ChildEvent> {
+                match self {
+                    $(ChildKind::$variant(s) => s.mouse_up(x, y).into_iter().map(ChildEvent::$variant).collect()),*
+                }
+            }
+
+            fn wheel(&mut self, x: f32, y: f32, lines: f32) -> bool {
+                match self {
+                    $(ChildKind::$variant(s) => s.wheel(x, y, lines)),*
+                }
+            }
+
+            fn key(&mut self, ctx: &mut TextCtx, key: &Key, mods: Modifiers) -> Vec<ChildEvent> {
+                match self {
+                    $(ChildKind::$variant(s) => s.key(ctx, key, mods).into_iter().map(ChildEvent::$variant).collect()),*
+                }
+            }
+
+            fn tick_caret(&mut self) -> bool {
+                match self {
+                    $(ChildKind::$variant(s) => s.tick_caret()),*
+                }
+            }
+
+            fn wants_blink(&self) -> bool {
+                match self {
+                    $(ChildKind::$variant(s) => s.wants_blink()),*
+                }
+            }
+
+            fn wants_text_cursor(&self, x: f32, y: f32) -> bool {
+                match self {
+                    $(ChildKind::$variant(s) => s.wants_text_cursor(x, y)),*
+                }
+            }
+        }
+    };
+}
+
+child_screens! {
+    Settings(SettingsScreen, SettingsEvent, |_s| (WINDOW_WIDTH, SETTINGS_HEIGHT)),
+    Accounts(AccountsScreen, AccountsEvent, |_s| ACCOUNTS_SIZE),
+    Mods(ModsScreen, ModsEvent, |_s| MODS_SIZE),
+    Versions(VersionScreen, VersionEvent, |_s| VERSIONS_SIZE),
+    Content(ContentScreen, ContentEvent, |_s| CONTENT_SIZE),
+    Details(DetailsScreen, DetailsEvent, |_s| DETAILS_SIZE),
+    Dialog(DialogScreen, DialogEvent, |s| s.size()),
 }
 
 /// Una ventana hija: aparece encima de la principal, que queda deshabilitada hasta que se cierre.
@@ -537,7 +628,6 @@ struct Child {
 enum Pending {
     Settings,
     Accounts,
-    Mods,
     /// Elegir una versión: el nombre, el texto de ayuda y el texto de cada versión.
     Versions(String, String, Vec<String>),
     /// La ventana de detalles de un mod.
@@ -547,163 +637,6 @@ enum Pending {
     Dialog(DialogScreen),
 }
 
-impl ChildKind {
-    fn size(&self) -> (f32, f32) {
-        match self {
-            ChildKind::Settings(_) => (WINDOW_WIDTH, SETTINGS_HEIGHT),
-            ChildKind::Accounts(_) => ACCOUNTS_SIZE,
-            ChildKind::Mods(_) => MODS_SIZE,
-            ChildKind::Details(_) => DETAILS_SIZE,
-            ChildKind::Versions(_) => VERSIONS_SIZE,
-            ChildKind::Content(_) => CONTENT_SIZE,
-            ChildKind::Dialog(d) => d.size(),
-        }
-    }
-
-    fn has_damage(&self) -> bool {
-        match self {
-            ChildKind::Settings(s) => s.has_damage(),
-            ChildKind::Accounts(a) => a.has_damage(),
-            ChildKind::Mods(a) => a.has_damage(),
-            ChildKind::Versions(a) => a.has_damage(),
-            ChildKind::Content(a) => a.has_damage(),
-            ChildKind::Details(a) => a.has_damage(),
-            ChildKind::Dialog(d) => d.has_damage(),
-        }
-    }
-
-    fn take_damage(&mut self) -> Option<Rect> {
-        match self {
-            ChildKind::Settings(s) => s.take_damage(),
-            ChildKind::Accounts(a) => a.take_damage(),
-            ChildKind::Mods(a) => a.take_damage(),
-            ChildKind::Versions(a) => a.take_damage(),
-            ChildKind::Content(a) => a.take_damage(),
-            ChildKind::Details(a) => a.take_damage(),
-            ChildKind::Dialog(d) => d.take_damage(),
-        }
-    }
-
-    fn draw(&self, canvas: &mut Canvas, text: &mut TextEngine, fonts: UiFonts, region: Option<Rect>) {
-        match self {
-            ChildKind::Settings(s) => s.draw(canvas, text, fonts, region),
-            ChildKind::Accounts(a) => a.draw(canvas, text, fonts, region),
-            ChildKind::Mods(a) => a.draw(canvas, text, fonts, region),
-            ChildKind::Versions(a) => a.draw(canvas, text, fonts, region),
-            ChildKind::Content(a) => a.draw(canvas, text, fonts, region),
-            ChildKind::Details(a) => a.draw(canvas, text, fonts, region),
-            ChildKind::Dialog(d) => d.draw(canvas, text, fonts, region),
-        }
-    }
-
-    fn mouse_move(&mut self, ctx: &mut TextCtx, x: f32, y: f32) {
-        match self {
-            ChildKind::Settings(s) => s.mouse_move(ctx, x, y),
-            ChildKind::Accounts(a) => a.mouse_move(ctx, x, y),
-            ChildKind::Mods(a) => a.mouse_move(ctx, x, y),
-            ChildKind::Details(a) => a.mouse_move(ctx, x, y),
-            ChildKind::Versions(a) => a.mouse_move(ctx, x, y),
-            ChildKind::Content(a) => a.mouse_move(ctx, x, y),
-            ChildKind::Dialog(d) => d.mouse_move(ctx, x, y),
-        }
-    }
-
-    fn mouse_leave(&mut self, ctx: &mut TextCtx) {
-        match self {
-            ChildKind::Settings(s) => s.mouse_leave(ctx),
-            ChildKind::Accounts(a) => a.mouse_leave(ctx),
-            ChildKind::Mods(a) => a.mouse_leave(ctx),
-            ChildKind::Details(a) => a.mouse_leave(ctx),
-            ChildKind::Versions(a) => a.mouse_leave(ctx),
-            ChildKind::Content(a) => a.mouse_leave(ctx),
-            ChildKind::Dialog(d) => d.mouse_leave(ctx),
-        }
-    }
-
-    fn mouse_down(&mut self, ctx: &mut TextCtx, x: f32, y: f32, mods: Modifiers, now: u64) -> Vec<ChildEvent> {
-        match self {
-            ChildKind::Settings(s) => s.mouse_down(ctx, x, y, mods, now).into_iter().map(ChildEvent::Settings).collect(),
-            ChildKind::Accounts(a) => a.mouse_down(ctx, x, y, mods, now).into_iter().map(ChildEvent::Accounts).collect(),
-            ChildKind::Mods(a) => a.mouse_down(ctx, x, y, mods, now).into_iter().map(ChildEvent::Mods).collect(),
-            ChildKind::Details(a) => a.mouse_down(ctx, x, y, mods, now).into_iter().map(ChildEvent::Details).collect(),
-            ChildKind::Versions(a) => a.mouse_down(ctx, x, y, mods, now).into_iter().map(ChildEvent::Versions).collect(),
-            ChildKind::Content(a) => a.mouse_down(ctx, x, y, mods, now).into_iter().map(ChildEvent::Content).collect(),
-            ChildKind::Dialog(d) => d.mouse_down(ctx, x, y, mods, now).into_iter().map(ChildEvent::Dialog).collect(),
-        }
-    }
-
-    fn mouse_up(&mut self, x: f32, y: f32) -> Vec<ChildEvent> {
-        match self {
-            ChildKind::Settings(s) => s.mouse_up(x, y).into_iter().map(ChildEvent::Settings).collect(),
-            ChildKind::Accounts(a) => a.mouse_up(x, y).into_iter().map(ChildEvent::Accounts).collect(),
-            ChildKind::Mods(a) => a.mouse_up(x, y).into_iter().map(ChildEvent::Mods).collect(),
-            ChildKind::Details(a) => a.mouse_up(x, y).into_iter().map(ChildEvent::Details).collect(),
-            ChildKind::Versions(a) => a.mouse_up(x, y).into_iter().map(ChildEvent::Versions).collect(),
-            ChildKind::Content(a) => a.mouse_up(x, y).into_iter().map(ChildEvent::Content).collect(),
-            ChildKind::Dialog(d) => d.mouse_up(x, y).into_iter().map(ChildEvent::Dialog).collect(),
-        }
-    }
-
-    fn wheel(&mut self, x: f32, y: f32, lines: f32) -> bool {
-        match self {
-            ChildKind::Settings(s) => s.wheel(x, y, lines),
-            ChildKind::Accounts(a) => a.wheel(x, y, lines),
-            ChildKind::Mods(a) => a.wheel(x, y, lines),
-            ChildKind::Versions(a) => a.wheel(x, y, lines),
-            ChildKind::Content(a) => a.wheel(x, y, lines),
-            ChildKind::Details(a) => a.wheel(x, y, lines),
-            ChildKind::Dialog(d) => d.wheel(x, y, lines),
-        }
-    }
-
-    fn key(&mut self, ctx: &mut TextCtx, key: &Key, mods: Modifiers) -> Vec<ChildEvent> {
-        match self {
-            ChildKind::Settings(s) => s.key(ctx, key, mods).into_iter().map(ChildEvent::Settings).collect(),
-            ChildKind::Accounts(a) => a.key(ctx, key, mods).into_iter().map(ChildEvent::Accounts).collect(),
-            ChildKind::Mods(a) => a.key(ctx, key, mods).into_iter().map(ChildEvent::Mods).collect(),
-            ChildKind::Versions(a) => a.key(ctx, key, mods).into_iter().map(ChildEvent::Versions).collect(),
-            ChildKind::Content(a) => a.key(ctx, key, mods).into_iter().map(ChildEvent::Content).collect(),
-            ChildKind::Details(a) => a.key(ctx, key, mods).into_iter().map(ChildEvent::Details).collect(),
-            ChildKind::Dialog(d) => d.key(ctx, key, mods).into_iter().map(ChildEvent::Dialog).collect(),
-        }
-    }
-
-    fn tick_caret(&mut self) -> bool {
-        match self {
-            ChildKind::Settings(s) => s.tick_caret(),
-            ChildKind::Accounts(a) => a.tick_caret(),
-            ChildKind::Mods(a) => a.tick_caret(),
-            ChildKind::Versions(_) => false,
-            ChildKind::Content(a) => a.tick_caret(),
-            ChildKind::Details(_) => false,
-            ChildKind::Dialog(d) => d.tick_caret(),
-        }
-    }
-
-    fn wants_blink(&self) -> bool {
-        match self {
-            ChildKind::Settings(s) => s.wants_blink(),
-            ChildKind::Accounts(a) => a.wants_blink(),
-            ChildKind::Mods(a) => a.wants_blink(),
-            ChildKind::Versions(_) => false,
-            ChildKind::Content(a) => a.wants_blink(),
-            ChildKind::Details(_) => false,
-            ChildKind::Dialog(d) => d.wants_blink(),
-        }
-    }
-
-    fn wants_text_cursor(&self, x: f32, y: f32) -> bool {
-        match self {
-            ChildKind::Settings(s) => s.wants_text_cursor(x, y),
-            ChildKind::Accounts(a) => a.wants_text_cursor(x, y),
-            ChildKind::Mods(a) => a.wants_text_cursor(x, y),
-            ChildKind::Versions(a) => { let _ = (a, x, y); false },
-            ChildKind::Content(a) => a.wants_text_cursor(x, y),
-            ChildKind::Details(_) => false,
-            ChildKind::Dialog(d) => d.wants_text_cursor(x, y),
-        }
-    }
-}
 
 /// Dibuja una ventana: solo la zona que cambió si el búfer todavía tiene el dibujo anterior, o todo si no.
 fn render(win: &mut Win, damage: Option<Rect>, draw: impl FnOnce(&mut Canvas, Option<Rect>)) {
@@ -975,14 +908,12 @@ impl App {
         self.screen.set_progress(Some(0.0));
         self.screen.set_status(self.loc.t("status_launching"));
 
-        let proxy = Mutex::new(self.proxy.clone());
+        let proxy = self.notifier();
         let paths = self.paths.clone();
         let settings = self.app_settings.clone();
         std::thread::spawn(move || {
             let send = |event: UserEvent| {
-                if let Ok(p) = proxy.lock() {
-                    let _ = p.send_event(event);
-                }
+                proxy.send(event);
             };
             let manager = AccountManager::new(paths.clone());
             let auth = MicrosoftAuth::new(HttpClient::from_settings(&settings), &MicrosoftAuth::resolve_client_id(&settings.microsoft_client_id));
@@ -1121,14 +1052,12 @@ impl App {
                 };
                 request.kind = kind;
                 request.loader = 0;
-                let (client, proxy) = (HttpClient::from_settings(&self.app_settings), Mutex::new(self.proxy.clone()));
+                let (client, proxy) = (HttpClient::from_settings(&self.app_settings), self.notifier());
                 let paths = self.paths.clone();
                 std::thread::spawn(move || {
                     if let Ok(manifest) = MinecraftDownloader::new(client, paths).get_manifest() {
                         let releases = manifest.versions.iter().filter(|v| v.kind == "release").map(|v| v.id.clone()).collect();
-                        if let Ok(p) = proxy.lock() {
-                            let _ = p.send_event(UserEvent::ContentMcVersions(releases));
-                        }
+                        proxy.send(UserEvent::ContentMcVersions(releases));
                     }
                 });
                 self.handle_content_event_any(ContentEvent::LoadCategories(ContentSource::Modrinth));
@@ -1210,13 +1139,11 @@ impl App {
             }
             UserEvent::ModsOpened => {
                 let client = HttpClient::from_settings(&self.app_settings);
-                let (paths, proxy) = (self.paths.clone(), Mutex::new(self.proxy.clone()));
+                let (paths, proxy) = (self.paths.clone(), self.notifier());
                 std::thread::spawn(move || {
                     if let Ok(manifest) = MinecraftDownloader::new(client, paths).get_manifest() {
                         let releases = manifest.versions.iter().filter(|v| v.kind == "release").map(|v| v.id.clone()).collect();
-                        if let Ok(p) = proxy.lock() {
-                            let _ = p.send_event(UserEvent::ModMcVersions(releases));
-                        }
+                        proxy.send(UserEvent::ModMcVersions(releases));
                     }
                 });
                 let Some(instance) = self.mods_instance() else { return };
@@ -1453,7 +1380,7 @@ impl App {
                 MainEvent::Action(Action::Settings) => self.open_settings(),
                 MainEvent::Action(Action::Accounts) => self.open_accounts(),
                 MainEvent::Action(Action::Content) => {
-                    let already = self.pending.iter().any(|p| matches!(p, Pending::Mods | Pending::Content(..))) || self.children.iter().any(|c| matches!(c.kind, ChildKind::Mods(_) | ChildKind::Content(_)));
+                    let already = self.pending.iter().any(|p| matches!(p, Pending::Content(..))) || self.children.iter().any(|c| matches!(c.kind, ChildKind::Mods(_) | ChildKind::Content(_)));
                     if already {
                         return;
                     }
@@ -1462,8 +1389,8 @@ impl App {
                         self.pending.push(Pending::Content(ContentType::ModPack, None));
                         return;
                     }
-                    if !self.pending.iter().any(|p| matches!(p, Pending::Mods)) {
-                        self.pending.push(Pending::Mods);
+                    if !self.pending.iter().any(|p| matches!(p, Pending::Content(ContentType::Mod, _))) {
+                        self.pending.push(Pending::Content(ContentType::Mod, None));
                     }
                 }
                 MainEvent::Action(Action::Add) => self.open_new_instance(),
@@ -1499,21 +1426,19 @@ impl App {
         let dialog = DialogScreen::new_instance(self.ui_theme.clone(), &self.loc, &self.paths, self.app_settings.default_ram_mb, &self.app_settings.default_username);
         self.open_dialog(dialog);
         // La lista de versiones sale de internet: se pide en otro hilo.
-        let proxy = Mutex::new(self.proxy.clone());
+        let proxy = self.notifier();
         let client = HttpClient::from_settings(&self.app_settings);
         let paths = self.paths.clone();
         std::thread::spawn(move || {
             let result = MinecraftDownloader::new(client, paths)
                 .get_manifest()
                 .map(|manifest| manifest.versions.iter().map(|v| (v.id.clone(), v.kind.clone())).collect::<Vec<_>>());
-            if let Ok(p) = proxy.lock() {
-                let _ = p.send_event(UserEvent::Manifest(result));
-            }
+            proxy.send(UserEvent::Manifest(result));
         });
     }
 
     fn fetch_loader_versions(&self, mc: String, loader: String) {
-        let proxy = Mutex::new(self.proxy.clone());
+        let proxy = self.notifier();
         let api = LoaderVersionsApi::new(HttpClient::from_settings(&self.app_settings));
         std::thread::spawn(move || {
             let result = match loader.as_str() {
@@ -1524,9 +1449,7 @@ impl App {
             };
             // Si falla se cuenta como "no hay versiones" (igual que la versión en C#).
             let versions = result.unwrap_or_default();
-            if let Ok(p) = proxy.lock() {
-                let _ = p.send_event(UserEvent::LoaderVersions { mc, loader, versions });
-            }
+            proxy.send(UserEvent::LoaderVersions { mc, loader, versions });
         });
     }
 
@@ -1591,8 +1514,8 @@ impl App {
                 }
             }
             MenuAction::CheckModUpdates => {
-                if !self.pending.iter().any(|p| matches!(p, Pending::Mods)) && !self.children.iter().any(|c| matches!(c.kind, ChildKind::Mods(_))) {
-                    self.pending.push(Pending::Mods);
+                if !self.pending.iter().any(|p| matches!(p, Pending::Content(ContentType::Mod, _))) && !self.children.iter().any(|c| matches!(c.kind, ChildKind::Mods(_))) {
+                    self.pending.push(Pending::Content(ContentType::Mod, None));
                 }
                 let _ = self.proxy.send_event(UserEvent::StartUpdateCheck);
             }
@@ -1635,12 +1558,10 @@ impl App {
                 self.copying = true;
                 self.screen.set_status("Duplicando la instancia...");
                 let (paths, value) = (self.paths.clone(), value.to_string());
-                let proxy = Mutex::new(self.proxy.clone());
+                let proxy = self.notifier();
                 std::thread::spawn(move || {
                     let result = instances::duplicate(&paths, &instance, &value).map(|copy| copy.name);
-                    if let Ok(p) = proxy.lock() {
-                        let _ = p.send_event(UserEvent::Duplicated(result));
-                    }
+                    proxy.send(UserEvent::Duplicated(result));
                 });
             }
             _ => {}
@@ -1734,35 +1655,13 @@ impl App {
                     let (accounts, default_id) = self.accounts_data();
                     (ChildKind::Accounts(AccountsScreen::new(self.ui_theme.clone(), &self.loc, accounts, &default_id)), self.loc.t("acc_title"))
                 }
-                Pending::Mods => {
-                    let Some(instance) = self.selected_instance() else { continue };
-                    let title = format!("Mods · {}", instance.name);
-                    let rows = mods::installed_rows(&instance.mods_dir(&self.paths), &mod_installer::load_index(&self.paths, &instance));
-                    let _ = self.proxy.send_event(UserEvent::ModsOpened);
-                    (ChildKind::Mods(ModsScreen::new(self.ui_theme.clone(), &self.loc, &instance.name, rows, &self.app_settings.mods_sort)), title)
-                }
                 Pending::Versions(project, hint, labels) => {
                     let title = project.clone();
                     (ChildKind::Versions(VersionScreen::new(self.ui_theme.clone(), &self.loc, &project, &hint, labels)), title)
                 }
                 Pending::Content(kind, world) => {
-                    // Los modpacks no necesitan instancia: crean una nueva.
-                    let instance = self.selected_instance().cloned();
-                    if instance.is_none() && kind != ContentType::ModPack {
-                        continue;
-                    }
-                    let worlds = instance.as_ref().map(|i| content_installer::worlds(&self.paths, i)).unwrap_or_default();
-                    let (name, mc) = match (&instance, kind) {
-                        (Some(i), k) if k != ContentType::ModPack => (i.name.clone(), i.mc_version.clone()),
-                        _ => (instance.as_ref().map(|i| i.name.clone()).unwrap_or_default(), String::new()),
-                    };
-                    let title = format!("{} · {}", proto_propio::content_screen::kind_name(&self.loc, kind), name);
-                    let mut screen = ContentScreen::new(self.ui_theme.clone(), &self.loc, &name, &mc, kind, worlds, world.as_deref());
-                    if let Some(dir) = instance.as_ref().and_then(|i| content_installer::content_dir(&self.paths, i, kind, screen.world().as_deref())) {
-                        screen.set_installed(content_installer::installed(&dir));
-                    }
-                    let _ = self.proxy.send_event(UserEvent::ContentOpened);
-                    (ChildKind::Content(screen), title)
+                    let Some(built) = self.build_content_child(kind, world.as_deref()) else { continue };
+                    built
                 }
                 Pending::Details(project) => {
                     let title = project.title.clone();
@@ -1877,13 +1776,11 @@ impl App {
                     if !self.choosing_sound {
                         self.choosing_sound = true;
                         let owner = self.children.iter().find(|c| c.win.window.id() == id).map_or(0, |c| window_handle(&c.win.window));
-                        let proxy = Mutex::new(self.proxy.clone());
+                        let proxy = self.notifier();
                         // En otro hilo: el diálogo de Windows frena todo hasta que se cierra.
                         std::thread::spawn(move || {
                             let path = pick_file(owner, "WAV (*.wav)\0*.wav\0\0");
-                            if let Ok(p) = proxy.lock() {
-                                let _ = p.send_event(UserEvent::SoundChosen(path));
-                            }
+                            proxy.send(UserEvent::SoundChosen(path));
                         });
                     }
                 }
@@ -2091,13 +1988,11 @@ impl App {
         self.accounts_message("");
         let cancel = CancelToken::new();
         self.login_cancel = Some(cancel.clone());
-        let proxy = Mutex::new(self.proxy.clone());
+        let proxy = self.notifier();
         let auth = MicrosoftAuth::new(HttpClient::from_settings(&self.app_settings), &MicrosoftAuth::resolve_client_id(&self.app_settings.microsoft_client_id));
         std::thread::spawn(move || {
             let send = |event: UserEvent| {
-                if let Ok(p) = proxy.lock() {
-                    let _ = p.send_event(event);
-                }
+                proxy.send(event);
             };
             match auth.start_device_flow() {
                 Ok(info) => {
@@ -2132,23 +2027,19 @@ impl App {
             s.set_busy(true);
             s.set_message("Buscando...");
         }
-        let proxy = Mutex::new(self.proxy.clone());
+        let proxy = self.notifier();
         std::thread::spawn(move || {
             let result = mod_browser::search(&request, &key).map(|page| (request.page, page));
-            if let Ok(p) = proxy.lock() {
-                let _ = p.send_event(UserEvent::ModSearchDone(result));
-            }
+            proxy.send(UserEvent::ModSearchDone(result));
         });
     }
 
     fn start_load_categories(&mut self, source: ContentSource) {
         let key = self.app_settings.curse_forge_api_key.clone();
-        let proxy = Mutex::new(self.proxy.clone());
+        let proxy = self.notifier();
         std::thread::spawn(move || {
             let result = mod_browser::categories(source, ContentType::Mod, &key);
-            if let Ok(p) = proxy.lock() {
-                let _ = p.send_event(UserEvent::ModCategories(result));
-            }
+            proxy.send(UserEvent::ModCategories(result));
         });
     }
 
@@ -2161,18 +2052,16 @@ impl App {
             s.set_busy(true);
             s.set_message("Buscando versiones...");
         }
-        let proxy = Mutex::new(self.proxy.clone());
+        let proxy = self.notifier();
         std::thread::spawn(move || {
             let result = mod_browser::versions(project.source, &project.id, &instance, &key).map(|v| (project, v));
-            if let Ok(p) = proxy.lock() {
-                let _ = p.send_event(UserEvent::ModVersions(result));
-            }
+            proxy.send(UserEvent::ModVersions(result));
         });
     }
 
     /// Baja y decodifica una imagen (la primera dirección que ande) en otro hilo.
     fn spawn_image(&mut self, slot: ImageSlot, urls: Vec<String>) {
-        let (client, proxy) = (HttpClient::from_settings(&self.app_settings), Mutex::new(self.proxy.clone()));
+        let (client, proxy) = (HttpClient::from_settings(&self.app_settings), self.notifier());
         std::thread::spawn(move || {
             // Igual que en el C#: primero la dirección principal y, si no anda, la de respaldo. 8 MB de tope y 900 píxeles de lado.
             let mut reasons = Vec::new();
@@ -2190,9 +2079,7 @@ impl App {
                 }
             }
             let image = found.ok_or_else(|| reasons.join("; "));
-            if let Ok(p) = proxy.lock() {
-                let _ = p.send_event(UserEvent::DetailImage(slot, image));
-            }
+            proxy.send(UserEvent::DetailImage(slot, image));
         });
     }
 
@@ -2232,23 +2119,19 @@ impl App {
                     s.set_busy(true);
                     s.set_message("Buscando...");
                 }
-                let proxy = Mutex::new(self.proxy.clone());
+                let proxy = self.notifier();
                 std::thread::spawn(move || {
                     let result = mod_browser::search(&request, &key).map(|page| (request.page, page));
-                    if let Ok(p) = proxy.lock() {
-                        let _ = p.send_event(UserEvent::ContentSearchDone(result));
-                    }
+                    proxy.send(UserEvent::ContentSearchDone(result));
                 });
             }
             ContentEvent::LoadCategories(source) => {
                 let Some((_, _, kind)) = self.content_info() else { return };
                 let key = self.app_settings.curse_forge_api_key.clone();
-                let proxy = Mutex::new(self.proxy.clone());
+                let proxy = self.notifier();
                 std::thread::spawn(move || {
                     let result = mod_browser::categories(source, kind, &key);
-                    if let Ok(p) = proxy.lock() {
-                        let _ = p.send_event(UserEvent::ContentCategories(result));
-                    }
+                    proxy.send(UserEvent::ContentCategories(result));
                 });
             }
             ContentEvent::SwitchKind(index) => self.switch_content_kind(id, index),
@@ -2259,12 +2142,10 @@ impl App {
                     s.set_busy(true);
                     s.set_message("Buscando versiones...");
                 }
-                let proxy = Mutex::new(self.proxy.clone());
+                let proxy = self.notifier();
                 std::thread::spawn(move || {
                     let result = mod_browser::pack_versions(project.source, &project.id, &key).map(|v| (project, v));
-                    if let Ok(p) = proxy.lock() {
-                        let _ = p.send_event(UserEvent::ModVersions(result));
-                    }
+                    proxy.send(UserEvent::ModVersions(result));
                 });
             }
             ContentEvent::Details(project) => self.show_details(project),
@@ -2278,13 +2159,11 @@ impl App {
                 let Some((ctx, s)) = self.content_window() else { return };
                 if ctx.kind == ContentType::ModPack {
                     s.set_busy(true);
-                    let (paths, key, proxy) = (self.paths.clone(), self.app_settings.curse_forge_api_key.clone(), Mutex::new(self.proxy.clone()));
+                    let (paths, key, proxy) = (self.paths.clone(), self.app_settings.curse_forge_api_key.clone(), self.notifier());
                     self.installing = true;
                     std::thread::spawn(move || {
                         let send = |event: UserEvent| {
-                            if let Ok(p) = proxy.lock() {
-                                let _ = p.send_event(event);
-                            }
+                            proxy.send(event);
                         };
                         let mut status = |t: &str| send(UserEvent::ContentStatus(t.to_string()));
                         let result = match source {
@@ -2303,13 +2182,11 @@ impl App {
                     return;
                 };
                 s.set_busy(true);
-                let (mc, key, proxy) = (mc_version, self.app_settings.curse_forge_api_key.clone(), Mutex::new(self.proxy.clone()));
+                let (mc, key, proxy) = (mc_version, self.app_settings.curse_forge_api_key.clone(), self.notifier());
                 self.installing = true;
                 std::thread::spawn(move || {
                     let send = |event: UserEvent| {
-                        if let Ok(p) = proxy.lock() {
-                            let _ = p.send_event(event);
-                        }
+                        proxy.send(event);
                     };
                     let result = content_installer::install(source, &project_id, &dir, &mc, &key, &mut |t| send(UserEvent::ContentStatus(t.to_string())));
                     send(UserEvent::ContentInstalled(result));
@@ -2347,13 +2224,11 @@ impl App {
     /// Abre la ventana de detalles de un mod y pide los datos en otro hilo.
     fn show_details(&mut self, project: ContentProject) {
         let key = self.app_settings.curse_forge_api_key.clone();
-        let proxy = Mutex::new(self.proxy.clone());
+        let proxy = self.notifier();
         self.pending.push(Pending::Details(project.clone()));
         std::thread::spawn(move || {
             let result = project_details::fetch(&project, &key);
-            if let Ok(p) = proxy.lock() {
-                let _ = p.send_event(UserEvent::ModDetails(result));
-            }
+            proxy.send(UserEvent::ModDetails(result));
         });
     }
 
@@ -2367,12 +2242,10 @@ impl App {
         if let Some((_, s)) = self.mods_window() {
             s.set_busy(true);
         }
-        let (paths, key, proxy) = (self.paths.clone(), self.app_settings.curse_forge_api_key.clone(), Mutex::new(self.proxy.clone()));
+        let (paths, key, proxy) = (self.paths.clone(), self.app_settings.curse_forge_api_key.clone(), self.notifier());
         std::thread::spawn(move || {
             let send = |event: UserEvent| {
-                if let Ok(p) = proxy.lock() {
-                    let _ = p.send_event(event);
-                }
+                proxy.send(event);
             };
             let mut status = |s: &str| send(UserEvent::ModStatus(s.to_string()));
             let result = match source {
@@ -2424,12 +2297,10 @@ impl App {
                 if let Some((_, s)) = self.mods_window() {
                     s.set_busy(true);
                 }
-                let (paths, key, proxy) = (self.paths.clone(), self.app_settings.curse_forge_api_key.clone(), Mutex::new(self.proxy.clone()));
+                let (paths, key, proxy) = (self.paths.clone(), self.app_settings.curse_forge_api_key.clone(), self.notifier());
                 std::thread::spawn(move || {
                     let send = |event: UserEvent| {
-                        if let Ok(p) = proxy.lock() {
-                            let _ = p.send_event(event);
-                        }
+                        proxy.send(event);
                     };
                     let mut status = |s: &str| send(UserEvent::ModStatus(s.to_string()));
                     let result = match choice {
@@ -2446,6 +2317,34 @@ impl App {
     }
 
     /// El desplegable de tipos: se cierra esta ventana y se abre la del tipo elegido (Mods, packs o modpacks).
+    /// La ventana de Mods o de Contenido para ese tipo (con su título), o `None` si hace falta una instancia y no hay.
+    /// Pide la primera búsqueda con un evento: apenas la ventana existe, se llena sola.
+    fn build_content_child(&self, kind: ContentType, world: Option<&str>) -> Option<(ChildKind, String)> {
+        // Los modpacks no necesitan instancia: crean una nueva.
+        let instance = self.selected_instance().cloned();
+        if instance.is_none() && kind != ContentType::ModPack {
+            return None;
+        }
+        if kind == ContentType::Mod {
+            let instance = instance?;
+            let rows = mods::installed_rows(&instance.mods_dir(&self.paths), &mod_installer::load_index(&self.paths, &instance));
+            let _ = self.proxy.send_event(UserEvent::ModsOpened);
+            let screen = ModsScreen::new(self.ui_theme.clone(), &self.loc, &instance.name, rows, &self.app_settings.mods_sort);
+            return Some((ChildKind::Mods(screen), format!("Mods · {}", instance.name)));
+        }
+        let worlds = instance.as_ref().map(|i| content_installer::worlds(&self.paths, i)).unwrap_or_default();
+        let name = instance.as_ref().map(|i| i.name.clone()).unwrap_or_default();
+        // Un modpack trae su propia versión de Minecraft: no se filtra por la de la instancia.
+        let mc = instance.as_ref().filter(|_| kind != ContentType::ModPack).map(|i| i.mc_version.clone()).unwrap_or_default();
+        let title = format!("{} · {}", proto_propio::content_screen::kind_name(&self.loc, kind), name);
+        let mut screen = ContentScreen::new(self.ui_theme.clone(), &self.loc, &name, &mc, kind, worlds, world);
+        if let Some(dir) = instance.as_ref().and_then(|i| content_installer::content_dir(&self.paths, i, kind, screen.world().as_deref())) {
+            screen.set_installed(content_installer::installed(&dir));
+        }
+        let _ = self.proxy.send_event(UserEvent::ContentOpened);
+        Some((ChildKind::Content(screen), title))
+    }
+
     fn switch_content_kind(&mut self, id: WindowId, index: usize) {
         let kind = proto_propio::content_screen::KINDS.get(index).copied().unwrap_or(ContentType::Mod);
         if kind != ContentType::ModPack && self.selected_instance().is_none() {
@@ -2457,8 +2356,15 @@ impl App {
             }
             return;
         }
-        self.close_child(id);
-        self.pending.push(if kind == ContentType::Mod { Pending::Mods } else { Pending::Content(kind, None) });
+        // Se cambia el contenido de la misma ventana (sin cerrarla ni moverla): las dos miden lo mismo.
+        let Some((new_kind, title)) = self.build_content_child(kind, None) else { return };
+        if let Some(child) = self.children.iter_mut().find(|c| c.win.window.id() == id) {
+            child.kind = new_kind;
+            child.win.window.set_title(&title);
+            child.win.force_full = true;
+            child.kind.mark_all();
+            child.win.window.request_redraw();
+        }
     }
 
     /// Instala la versión de modpack elegida como instancia nueva.
@@ -2474,12 +2380,10 @@ impl App {
         let name = s.pack_name();
         s.set_busy(true);
         self.installing = true;
-        let (paths, key, proxy) = (self.paths.clone(), self.app_settings.curse_forge_api_key.clone(), Mutex::new(self.proxy.clone()));
+        let (paths, key, proxy) = (self.paths.clone(), self.app_settings.curse_forge_api_key.clone(), self.notifier());
         std::thread::spawn(move || {
             let send = |event: UserEvent| {
-                if let Ok(p) = proxy.lock() {
-                    let _ = p.send_event(event);
-                }
+                proxy.send(event);
             };
             let mut status = |t: &str| send(UserEvent::ContentStatus(t.to_string()));
             let result = match choice {
@@ -2493,11 +2397,15 @@ impl App {
         });
     }
 
+    fn notifier(&self) -> Notifier {
+        Notifier(Mutex::new(self.proxy.clone()))
+    }
+
     /// Un evento de la ventana de Mods que no depende de cuál ventana lo mandó.
     fn handle_mods_event_any(&mut self, event: ModsEvent) {
         if let Some(id) = self.children.iter().find(|c| matches!(c.kind, ChildKind::Mods(_))).map(|c| c.win.window.id()) {
             self.handle_mods_event(id, event);
-        } else if self.pending.iter().any(|p| matches!(p, Pending::Mods)) {
+        } else if self.pending.iter().any(|p| matches!(p, Pending::Content(ContentType::Mod, _))) {
             // La ventana todavía no se creó (se crea al terminar esta tanda de eventos): se vuelve a pedir.
             let _ = self.proxy.send_event(UserEvent::StartUpdateCheck);
         }
@@ -2516,12 +2424,10 @@ impl App {
                     s.set_busy(true);
                     s.set_message(&checking);
                 }
-                let (paths, proxy) = (self.paths.clone(), Mutex::new(self.proxy.clone()));
+                let (paths, proxy) = (self.paths.clone(), self.notifier());
                 std::thread::spawn(move || {
                     let send = |event: UserEvent| {
-                        if let Ok(p) = proxy.lock() {
-                            let _ = p.send_event(event);
-                        }
+                        proxy.send(event);
                     };
                     let result = mod_installer::check_updates(&Modrinth::new(), &paths, &instance, &mut |s| send(UserEvent::ModsStatus(s.to_string())));
                     send(UserEvent::ModUpdatesFound(result));
@@ -2536,12 +2442,10 @@ impl App {
                 if let Some((_, s)) = self.mods_window() {
                     s.set_busy(true);
                 }
-                let (paths, updates, proxy) = (self.paths.clone(), std::mem::take(&mut self.found_updates), Mutex::new(self.proxy.clone()));
+                let (paths, updates, proxy) = (self.paths.clone(), std::mem::take(&mut self.found_updates), self.notifier());
                 std::thread::spawn(move || {
                     let send = |event: UserEvent| {
-                        if let Ok(p) = proxy.lock() {
-                            let _ = p.send_event(event);
-                        }
+                        proxy.send(event);
                     };
                     let catalog = Modrinth::new();
                     let (mut extra, mut failure) = (0, None);
@@ -2607,12 +2511,10 @@ impl App {
                 if !self.choosing_sound {
                     self.choosing_sound = true;
                     let owner = self.children.iter().find(|c| c.win.window.id() == id).map_or(0, |c| window_handle(&c.win.window));
-                    let proxy = Mutex::new(self.proxy.clone());
+                    let proxy = self.notifier();
                     std::thread::spawn(move || {
                         let path = pick_file(owner, "Mods (*.jar)\0*.jar\0\0");
-                        if let Ok(p) = proxy.lock() {
-                            let _ = p.send_event(UserEvent::ModChosen(path));
-                        }
+                        proxy.send(UserEvent::ModChosen(path));
                     });
                 }
             }

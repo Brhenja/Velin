@@ -2,14 +2,16 @@
 //! y quitarlo. Igual que la de Mods; en los datapacks se elige además el mundo. No toca el disco ni internet: avisa con `ContentEvent`s.
 
 use crate::screen::TOP;
+use crate::search_pane::SearchPane;
 use velin_core::models::content::{ContentProject, ContentSource, ContentType};
 use velin_core::services::language::Localization;
-use velin_core::services::mod_browser::{self, SearchPage, SearchRequest};
+use velin_core::services::mod_browser::{SearchPage, SearchRequest};
 use velin_ui::{
     Button, ButtonStyle, Canvas, Control, Dropdown, Form, FormEvent, Key, ListView, Modifiers, Rect, RgbaImage, TextBox, TextCtx, TextEngine, TitleBar, TitleHit, UiFonts, UiTheme,
 };
 
-pub const CONTENT_SIZE: (f32, f32) = (800.0, 486.0 + TOP);
+/// Mide lo mismo que la de Mods: al cambiar de tipo, la ventana se queda donde está.
+pub const CONTENT_SIZE: (f32, f32) = (800.0, 512.0 + TOP);
 
 const ID_TYPE: &str = "type";
 const ID_NAME: &str = "name";
@@ -50,18 +52,19 @@ pub enum ContentEvent {
 
 pub struct ContentScreen {
     form: Form,
-    results: ListView,
+    pane: SearchPane,
+
     installed: ListView,
     title: TitleBar,
-    hits: Vec<ContentProject>,
+
     names: Vec<String>,
-    page: usize,
-    total_pages: usize,
-    category_ids: Vec<String>,
-    all_categories: String,
-    any_version: String,
-    mc_versions: Vec<String>,
-    pager_template: String,
+
+
+
+
+
+
+
     message: String,
     remove_label: String,
     worlds: Vec<String>,
@@ -83,7 +86,7 @@ fn window_rect() -> Rect {
 }
 
 fn message_area() -> Rect {
-    r(12.0, 452.0, 766.0, 20.0)
+    r(12.0, 490.0, 766.0, 20.0)
 }
 
 /// Los tipos de contenido, en el orden del desplegable de la ventana.
@@ -147,18 +150,10 @@ impl ContentScreen {
         let title = if is_pack_kind { loc.t("mp_title") } else { loc.t("cb_title").replace("{0}", &kind_name(loc, kind)).replace("{1}", instance).replace("{2}", mc_version) };
         let mut screen = ContentScreen {
             form,
-            results: ListView::new(r(12.0, 76.0, 410.0, 298.0), Vec::new()),
+            pane: SearchPane::new(loc, r(12.0, 76.0, 410.0, 298.0), if mc_version.is_empty() { Vec::new() } else { vec![mc_version.to_string()] }),
             installed: ListView::new(if is_data { r(438.0, 76.0, 340.0, 324.0) } else { r(438.0, 44.0, 340.0, 356.0) }, Vec::new()),
             title: TitleBar::new(&title, CONTENT_SIZE.0, Some(RgbaImage::velin_icon())),
-            hits: Vec::new(),
             names: Vec::new(),
-            page: 0,
-            total_pages: 1,
-            category_ids: vec![String::new()],
-            all_categories: loc.t("filter_all_categories"),
-            any_version: loc.t("filter_any_version"),
-            mc_versions: if mc_version.is_empty() { Vec::new() } else { vec![mc_version.to_string()] },
-            pager_template: loc.t("pager_label"),
             message: String::new(),
             remove_label,
             worlds,
@@ -182,13 +177,6 @@ impl ContentScreen {
         self.form.text_of(ID_QUERY).unwrap_or_default().trim().to_string()
     }
 
-    fn selected_mc_version(&self) -> String {
-        match self.form.selected(ID_FVER) {
-            Some(i) if i > 0 => self.mc_versions.get(i - 1).cloned().unwrap_or_default(),
-            _ => String::new(),
-        }
-    }
-
     /// El nombre escrito para la instancia nueva (solo modpacks).
     pub fn pack_name(&self) -> String {
         self.form.text_of(ID_NAME).unwrap_or_default().trim().to_string()
@@ -209,7 +197,7 @@ impl ContentScreen {
     }
 
     pub fn request(&self, page: usize) -> SearchRequest {
-        let category = self.form.selected(ID_FCAT).and_then(|i| self.category_ids.get(i)).cloned().unwrap_or_default();
+        let category = self.pane.category(&self.form, ID_FCAT);
         SearchRequest {
             source: self.source(),
             kind: self.kind,
@@ -222,49 +210,6 @@ impl ContentScreen {
         }
     }
 
-    pub fn set_mc_versions(&mut self, versions: Vec<String>, selected: &str) {
-        let mut list = versions;
-        if !selected.is_empty() && !list.iter().any(|v| v == selected) {
-            list.insert(0, selected.to_string());
-        }
-        let position = list.iter().position(|v| v == selected).map_or(0, |i| i + 1);
-        let mut items = vec![self.any_version.clone()];
-        items.extend(list.iter().cloned());
-        self.mc_versions = list;
-        if let Some(d) = self.form.dropdown_mut(ID_FVER) {
-            d.items = items;
-            d.selected = position;
-        }
-        self.form.mark(window_rect());
-    }
-
-    pub fn set_categories(&mut self, list: Vec<(String, String)>) {
-        let mut ids = vec![String::new()];
-        let mut names = vec![self.all_categories.clone()];
-        for (id, name) in list {
-            ids.push(id);
-            names.push(name);
-        }
-        self.category_ids = ids;
-        if let Some(d) = self.form.dropdown_mut(ID_FCAT) {
-            d.items = names;
-            d.selected = 0;
-        }
-        self.form.mark(window_rect());
-    }
-
-    pub fn set_results(&mut self, request_page: usize, page: SearchPage) {
-        let mut list = ListView::new(self.results.rect, page.items.iter().map(|h| h.list_card('.')).collect());
-        list.row_height = 34.0;
-        list.panel_style = true;
-        self.results = list;
-        self.hits = page.items;
-        self.page = request_page;
-        self.total_pages = ((page.total.max(0) as usize + mod_browser::PAGE_SIZE as usize - 1) / mod_browser::PAGE_SIZE as usize).max(1);
-        self.apply_enabled();
-        self.rebuild_labels();
-    }
-
     /// Lo instalado en la carpeta (nombres de archivos y carpetas).
     pub fn set_installed(&mut self, names: Vec<String>) {
         let mut list = ListView::new(self.installed.rect, names.clone());
@@ -275,13 +220,27 @@ impl ContentScreen {
         self.apply_enabled();
     }
 
-    fn hit(&self) -> Option<&ContentProject> {
-        self.results.selected.and_then(|i| self.hits.get(i))
+    fn selected_mc_version(&self) -> String {
+        self.pane.selected_mc_version(&self.form, ID_FVER)
+    }
+
+    pub fn set_mc_versions(&mut self, versions: Vec<String>, selected: &str) {
+        self.pane.set_mc_versions(&mut self.form, ID_FVER, versions, selected, window_rect());
+    }
+
+    pub fn set_categories(&mut self, list: Vec<(String, String)>) {
+        self.pane.set_categories(&mut self.form, ID_FCAT, list, window_rect());
+    }
+
+    pub fn set_results(&mut self, request_page: usize, page: SearchPage) {
+        self.pane.set_results(request_page, page);
+        self.apply_enabled();
+        self.rebuild_labels();
     }
 
     fn apply_enabled(&mut self) {
-        let (busy, has_hit, has_row) = (self.busy, self.results.selected.is_some(), self.installed.selected.is_some());
-        let (page, pages) = (self.page, self.total_pages);
+        let (busy, has_hit, has_row) = (self.busy, self.pane.results.selected.is_some(), self.installed.selected.is_some());
+        let (page, pages) = (self.pane.page, self.pane.total_pages);
         let can_install = self.kind != ContentType::DataPack || !self.worlds.is_empty();
         self.confirming = false;
         let label = self.remove_label.clone();
@@ -311,14 +270,13 @@ impl ContentScreen {
         if self.kind == ContentType::ModPack {
             let name_label = self.pack_name_label.clone();
             self.form.add_text(r(438.0, 48.0, 340.0, 20.0), &name_label, 12.0, true, false, false);
-            let about = match self.hit() {
+            let about = match self.pane.hit() {
                 Some(h) => format!("{}\n{}\n\n{}", h.title, h.author, h.description),
                 None => self.pack_note.clone(),
             };
             self.form.add_text(r(438.0, 106.0, 340.0, 290.0), &about, 12.0, false, false, true);
         }
-        if !self.hits.is_empty() {
-            let label = self.pager_template.replace("{0}", &(self.page + 1).to_string()).replace("{1}", &self.total_pages.to_string());
+        if let Some(label) = self.pane.pager_label() {
             self.form.add_text(r(58.0, 381.0, 318.0, 20.0), &label, 12.0, true, false, false);
         }
         if !self.message.is_empty() {
@@ -326,43 +284,6 @@ impl ContentScreen {
             self.form.add_text(message_area(), &text, 11.0, false, false, false);
         }
         self.form.mark(window_rect());
-    }
-
-    pub fn set_theme(&mut self, theme: UiTheme) {
-        self.form.theme = theme;
-        self.form.mark_all(window_rect());
-    }
-
-    pub fn has_damage(&self) -> bool {
-        self.form.has_damage()
-    }
-
-    pub fn take_damage(&mut self) -> Option<Rect> {
-        self.form.take_damage()
-    }
-
-    pub fn mark_all(&mut self) {
-        self.form.mark_all(window_rect());
-    }
-
-    pub fn animating(&self) -> bool {
-        self.form.animating()
-    }
-
-    pub fn tick(&mut self, dt: f32) -> bool {
-        self.form.tick(dt)
-    }
-
-    pub fn wants_blink(&self) -> bool {
-        self.form.wants_blink()
-    }
-
-    pub fn tick_caret(&mut self) -> bool {
-        self.form.tick_caret()
-    }
-
-    pub fn wants_text_cursor(&self, x: f32, y: f32) -> bool {
-        self.form.wants_text_cursor(x, y)
     }
 
     fn convert(&mut self, events: Vec<FormEvent>) -> Vec<ContentEvent> {
@@ -390,16 +311,16 @@ impl ContentScreen {
                 FormEvent::Changed(id) if id == ID_WORLD => out.extend(self.world().map(ContentEvent::WorldChanged)),
                 FormEvent::Activated(id) => match id.as_str() {
                     ID_SEARCH => out.push(ContentEvent::Search(self.request(0))),
-                    ID_PREV => out.push(ContentEvent::Search(self.request(self.page.saturating_sub(1)))),
-                    ID_NEXT => out.push(ContentEvent::Search(self.request(self.page + 1))),
+                    ID_PREV => out.push(ContentEvent::Search(self.request(self.pane.page.saturating_sub(1)))),
+                    ID_NEXT => out.push(ContentEvent::Search(self.request(self.pane.page + 1))),
                     ID_INSTALL => {
-                        if let Some(h) = self.hit() {
+                        if let Some(h) = self.pane.hit() {
                             let name = self.form.text_of(ID_NAME).unwrap_or_default().trim().to_string();
                             out.push(ContentEvent::Install { source: h.source, project_id: h.id.clone(), title: h.title.clone(), name });
                         }
                     }
-                    ID_DETAILS => out.extend(self.hit().cloned().map(ContentEvent::Details)),
-                    ID_VERSION => out.extend(self.hit().cloned().map(ContentEvent::PickVersion)),
+                    ID_DETAILS => out.extend(self.pane.hit().cloned().map(ContentEvent::Details)),
+                    ID_VERSION => out.extend(self.pane.hit().cloned().map(ContentEvent::PickVersion)),
                     ID_FOLDER => out.push(ContentEvent::OpenFolder),
                     ID_REMOVE => {
                         if let Some(name) = self.installed.selected.and_then(|i| self.names.get(i)).cloned() {
@@ -442,11 +363,11 @@ impl ContentScreen {
             _ => return Vec::new(),
         }
         if !self.form.has_open_list() {
-            if let Some(row) = self.results.row_at(x, y) {
-                self.results.selected = Some(row);
+            if let Some(row) = self.pane.results.row_at(x, y) {
+                self.pane.results.selected = Some(row);
                 self.apply_enabled();
                 if self.kind == ContentType::ModPack {
-                    if let Some(title) = self.hit().map(|h| h.title.clone()) {
+                    if let Some(title) = self.pane.hit().map(|h| h.title.clone()) {
                         self.form.set_text(ID_NAME, &title);
                     }
                     self.rebuild_labels();
@@ -477,7 +398,7 @@ impl ContentScreen {
         if self.form.has_open_list() {
             return self.form.wheel(x, y, lines);
         }
-        for list in [&mut self.results, &mut self.installed] {
+        for list in [&mut self.pane.results, &mut self.installed] {
             if list.rect.contains(x, y) && list.wheel(lines) {
                 let zone = list.rect.inset(-2.0);
                 self.form.mark(zone);
@@ -500,9 +421,11 @@ impl ContentScreen {
     pub fn draw(&self, canvas: &mut Canvas, text: &mut TextEngine, fonts: UiFonts, region: Option<Rect>) {
         let theme = self.form.theme.clone();
         self.form.draw_with(canvas, text, fonts, region, |canvas, text| {
-            self.results.draw(canvas, text, fonts, &theme);
+            self.pane.results.draw(canvas, text, fonts, &theme);
             self.installed.draw(canvas, text, fonts, &theme);
             self.title.draw(canvas, text, fonts, &theme);
         });
     }
 }
+
+crate::form_screen_basics!(ContentScreen, text);

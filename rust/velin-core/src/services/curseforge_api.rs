@@ -12,6 +12,7 @@ pub const CLASS_MODS: i32 = 6;
 pub const CLASS_MODPACKS: i32 = 4471;
 pub const CLASS_RESOURCE_PACKS: i32 = 12;
 pub const CLASS_SHADERS: i32 = 6552;
+pub const CLASS_DATAPACKS: i32 = 6945;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CurseForgeError(pub String);
