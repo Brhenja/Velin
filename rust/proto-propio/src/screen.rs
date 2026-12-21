@@ -314,6 +314,12 @@ impl MainScreen {
             out.push(MainEvent::SelectionChanged(Some(row)));
         }
         self.last_click = None;
+        self.open_menu(x, y);
+        out
+    }
+
+    /// Abre el menú de la instancia elegida en ese punto (con el clic derecho o con el botón del engranaje).
+    fn open_menu(&mut self, x: f32, y: f32) {
         let busy = self.busy;
         let items = MENU
             .iter()
@@ -331,7 +337,6 @@ impl MainScreen {
         }
         self.form.mark(menu.rect.inset(-2.0));
         self.menu = Some(menu);
-        out
     }
 
     fn choose_menu_item(&mut self, index: Option<usize>) -> Vec<MainEvent> {
@@ -527,11 +532,17 @@ impl MainScreen {
         let mut out = Vec::new();
         for event in events {
             match event {
-                FormEvent::Activated(id) => {
-                    if let Some(action) = action_of(&id) {
-                        out.push(MainEvent::Action(action));
+                FormEvent::Activated(id) => match action_of(&id) {
+                    // El engranaje abre el mismo menú que el clic derecho, debajo del botón.
+                    Some(Action::Gear) => {
+                        if let Some(b) = self.form.button_mut(&id).map(|b| b.rect) {
+                            self.close_menu();
+                            self.open_menu(b.x, b.bottom());
+                        }
                     }
-                }
+                    Some(action) => out.push(MainEvent::Action(action)),
+                    None => {}
+                },
                 FormEvent::Changed(id) if id == ID_SORT => out.push(MainEvent::SortChanged(self.form.selected(ID_SORT).unwrap_or(0))),
                 FormEvent::Changed(id) if id == ID_GROUP => out.push(MainEvent::GroupChanged(self.form.selected(ID_GROUP).unwrap_or(0))),
                 _ => {}

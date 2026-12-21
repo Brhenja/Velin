@@ -66,6 +66,7 @@ pub struct Form {
     /// true = los botones se iluminan de a poco. Quien lo activa tiene que llamar a `tick` mientras `animating`.
     pub animate: bool,
     labels: Vec<Label>,
+    note: Option<Label>,
     controls: Vec<(String, Control)>,
     focus: Option<usize>,
     /// El recuadro del foco se ve solo si se está usando el teclado.
@@ -81,7 +82,7 @@ const DOUBLE_CLICK_MS: u64 = 450;
 
 impl Form {
     pub fn new(theme: UiTheme) -> Form {
-        Form { theme, background: true, animate: false, labels: Vec::new(), controls: Vec::new(), focus: None, ring: false, pressed_button: None, dragging_text: None, caret_on: true, damage: None, last_click: None }
+        Form { theme, background: true, animate: false, labels: Vec::new(), note: None, controls: Vec::new(), focus: None, ring: false, pressed_button: None, dragging_text: None, caret_on: true, damage: None, last_click: None }
     }
 
     // --- Armado ---
@@ -160,6 +161,33 @@ impl Form {
                 self.mark(rect);
             }
         }
+    }
+
+    /// Enciende o apaga un control (casilla, desplegable, caja de texto o botón).
+    pub fn set_enabled(&mut self, id: &str, on: bool) {
+        let Some(i) = self.index_of(id) else { return };
+        match &mut self.controls[i].1 {
+            Control::Text(t) => t.enabled = on,
+            Control::Check(c) => c.enabled = on,
+            Control::Drop(d) => d.enabled = on,
+            Control::Button(b) => b.enabled = on,
+        }
+        self.mark_control(i);
+    }
+
+    /// Elige una opción de un desplegable (sin avisar con un evento).
+    pub fn set_selected(&mut self, id: &str, index: usize) {
+        let Some(i) = self.index_of(id) else { return };
+        if let Control::Drop(d) = &mut self.controls[i].1 {
+            d.selected = index.min(d.items.len().saturating_sub(1));
+        }
+        self.mark_control(i);
+    }
+
+    /// El aviso de la pantalla: un texto aparte de los fijos (vacío lo saca).
+    pub fn set_note(&mut self, rect: Rect, text: &str, size: f32) {
+        self.note = (!text.is_empty()).then(|| Label { rect, text: text.to_string(), muted: false, size, bold: false, wrap: true });
+        self.mark(rect.inset(-4.0));
     }
 
     /// Marca o desmarca una casilla (sin avisar con un evento: es para quien arma o cambia la pantalla).
@@ -596,7 +624,7 @@ impl Form {
         between(canvas, text);
 
         let scale = canvas.scale();
-        for label in &self.labels {
+        for label in self.labels.iter().chain(self.note.iter()) {
             let color = if label.muted { self.theme.text.mix(self.theme.bg, 0.45) } else { self.theme.text };
             let font = if label.bold { fonts.ui } else { fonts.plain };
             let lines: Vec<String> = if label.wrap {

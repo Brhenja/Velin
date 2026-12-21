@@ -56,6 +56,7 @@ pub mod accounts_screen;
 pub mod content_screen;
 pub mod details_screen;
 pub mod dialogs;
+pub mod launch_options_screen;
 pub mod mods_screen;
 pub mod version_screen;
 pub mod screen;

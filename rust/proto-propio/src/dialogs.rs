@@ -46,6 +46,8 @@ pub enum DialogEvent {
     NeedLoaderVersions { mc: String, loader: String },
     /// Se creó (y guardó) la instancia con ese nombre.
     Created(String),
+    /// En "Cambiar versión": se eligió la versión de Minecraft y el loader nuevos para esa instancia.
+    VersionChosen { instance: String, mc: String, loader: String, loader_version: Option<String> },
     /// Se confirmó la pregunta; trae la etiqueta con la que se abrió (por ejemplo `delete:Mi mundo`).
     Confirmed(String),
     /// Se aceptó un pedido de texto: la etiqueta con la que se abrió y lo que se escribió.
@@ -68,8 +70,18 @@ struct NewTexts {
     ram_hint: String,
 }
 
+/// Lo que hay que dejar elegido al abrir "Cambiar versión": la versión y el loader actuales de la instancia.
+struct ChangeState {
+    instance: String,
+    mc: String,
+    loader: String,
+    loader_version: Option<String>,
+}
+
 struct NewState {
     paths: Paths,
+    /// Solo en "Cambiar versión".
+    change: Option<ChangeState>,
     texts: NewTexts,
     /// (id, tipo) de todas las versiones del manifiesto de Mojang.
     manifest: Vec<(String, String)>,
@@ -221,6 +233,7 @@ impl DialogScreen {
         };
         let state = NewState {
             paths: paths.clone(),
+            change: None,
             status: texts.loading_versions.clone(),
             texts,
             manifest: Vec::new(),
@@ -236,6 +249,32 @@ impl DialogScreen {
             size: NEW_SIZE,
             kind: Kind::New(Box::new(state)),
         }
+    }
+
+    // ───────── Cambiar versión / loader ─────────
+
+    /// Como "Nueva instancia", pero sin nombre, RAM ni usuario: elige otra versión de Minecraft y otro loader para `instance`.
+    pub fn change_version(theme: velin_ui::UiTheme, loc: &Localization, paths: &Paths, instance: &Instance) -> DialogScreen {
+        let mut dialog = DialogScreen::new_instance(theme, loc, paths, 0, "");
+        for id in [ID_NAME, ID_RAM, ID_USERNAME] {
+            dialog.form.remove(id);
+        }
+        dialog.form.labels_clear();
+        let current = loc.t("cv_current").replace("{0}", &instance.mc_version).replace("{1}", instance.loader.name()).replace("{2}", instance.loader_version.as_deref().unwrap_or("-"));
+        dialog.form.add_text(r(12.0, 12.0, 400.0, 18.0), &current, 13.0, false, true, false);
+        dialog.form.add_text(r(12.0, 34.0, 400.0, 28.0), "", 11.0, true, false, true);
+        dialog.form.add_label(r(12.0, 66.0, 400.0, 18.0), &loc.t("lbl_mc_version"), false);
+        dialog.form.add_label(r(12.0, 148.0, 400.0, 18.0), &loc.t("lbl_loader"), false);
+        dialog.form.add_label(r(12.0, 202.0, 400.0, 18.0), &loc.t("lbl_loader_version"), false);
+        dialog.form.add_text(r(12.0, 262.0, 400.0, 100.0), &loc.t("cv_warning"), 11.0, true, false, true);
+        if let Some(b) = dialog.form.button_mut(ID_OK) {
+            b.label = loc.t("btn_apply");
+        }
+        dialog.title.title = loc.t("cv_title").replace("{0}", &instance.name);
+        if let Some(state) = dialog.new_state() {
+            state.change = Some(ChangeState { instance: instance.name.clone(), mc: instance.mc_version.clone(), loader: instance.loader.name().to_string(), loader_version: instance.loader_version.clone() });
+        }
+        dialog
     }
 
     fn new_state(&mut self) -> Option<&mut NewState> {
@@ -276,6 +315,13 @@ impl DialogScreen {
     pub fn set_manifest(&mut self, result: Result<Vec<(String, String)>, String>) -> Vec<DialogEvent> {
         match result {
             Ok(list) => {
+                // Si la versión actual es un snapshot o una beta, se marcan las casillas para que aparezca en la lista.
+                let kind = self.new_state().and_then(|s| s.change.as_ref().and_then(|c| list.iter().find(|(id, _)| *id == c.mc).map(|(_, k)| k.clone())));
+                match kind.as_deref() {
+                    Some("snapshot") => self.form.set_checked(ID_SNAPSHOTS, true),
+                    Some("old_beta" | "old_alpha") => self.form.set_checked(ID_LEGACY, true),
+                    _ => {}
+                }
                 if let Some(s) = self.new_state() {
                     s.manifest = list;
                 }
@@ -294,7 +340,9 @@ impl DialogScreen {
         let legacy = self.form.checked(ID_LEGACY).unwrap_or(false);
         let previous = {
             let index = self.form.selected(ID_MC);
-            self.new_state().and_then(|s| index.and_then(|i| s.shown.get(i).cloned()))
+            let chosen = self.new_state().and_then(|s| index.and_then(|i| s.shown.get(i).cloned()));
+            // La primera vez, en "Cambiar versión", queda elegida la versión actual de la instancia.
+            chosen.or_else(|| self.new_state().and_then(|s| s.change.as_ref().map(|c| c.mc.clone())))
         };
         let shown: Vec<String> = match self.new_state() {
             Some(s) => s
@@ -384,7 +432,10 @@ impl DialogScreen {
             }
             s.loader_items = items.clone();
         }
-        self.fill_dropdown(ID_LOADER, &items, 0, true);
+        // En "Cambiar versión", el loader actual queda elegido (si sigue disponible para esa versión de Minecraft).
+        let preset = self.new_state().and_then(|s| s.change.as_ref().filter(|c| c.mc == mc).map(|c| c.loader.clone()));
+        let index = preset.and_then(|l| items.iter().position(|i| *i == l)).unwrap_or(0);
+        self.fill_dropdown(ID_LOADER, &items, index, true);
         self.fill_loader_versions();
     }
 
@@ -408,8 +459,34 @@ impl DialogScreen {
             }
             None => return,
         };
-        self.fill_dropdown(ID_LOADER_VERSION, &versions, 0, true);
+        let preset = self.new_state().and_then(|s| s.change.as_ref().filter(|c| c.mc == s.current_mc.clone().unwrap_or_default() && c.loader == loader).and_then(|c| c.loader_version.clone()));
+        let index = preset.and_then(|v| versions.iter().position(|x| *x == v)).unwrap_or(0);
+        self.fill_dropdown(ID_LOADER_VERSION, &versions, index, true);
         self.set_status(if versions.is_empty() { &none_text } else { "" });
+    }
+
+    /// "Cambiar versión": valida lo elegido y avisa cuál es (quien abrió el diálogo aplica el cambio).
+    fn try_apply(&mut self) -> Vec<DialogEvent> {
+        let mc = self.selected_mc();
+        let loader = self.selected_loader().unwrap_or_else(|| "Vanilla".to_string());
+        let loader_version = {
+            let index = self.form.selected(ID_LOADER_VERSION);
+            let mc_key = self.new_state().and_then(|s| s.current_mc.clone()).unwrap_or_default();
+            self.new_state().and_then(|s| index.and_then(|i| s.loader_versions.get(&(loader.clone(), mc_key)).and_then(|v| v.get(i).cloned())))
+        };
+        let (texts, instance) = match self.new_state() {
+            Some(s) => (s.texts.clone(), s.change.as_ref().map(|c| c.instance.clone()).unwrap_or_default()),
+            None => return Vec::new(),
+        };
+        let Some(mc) = mc else {
+            self.set_status(&texts.err_need_mc_version);
+            return Vec::new();
+        };
+        if loader != "Vanilla" && loader_version.is_none() {
+            self.set_status(&texts.err_need_loader_version);
+            return Vec::new();
+        }
+        vec![DialogEvent::VersionChosen { instance, mc, loader, loader_version }]
     }
 
     /// Valida lo escrito y, si está bien, guarda la instancia. Si no, lo dice abajo y no cierra.
@@ -533,7 +610,9 @@ impl DialogScreen {
                         match answer {
                             Some(event) => out.push(event),
                             None => {
-                                if matches!(self.kind, Kind::New(_)) {
+                                if matches!(&self.kind, Kind::New(s) if s.change.is_some()) {
+                                    out.extend(self.try_apply());
+                                } else if matches!(self.kind, Kind::New(_)) {
                                     out.extend(self.try_create());
                                 }
                             }
@@ -826,6 +905,37 @@ mod tests {
         d.form.set_checked(ID_LEGACY, false);
         d.handle_changed(ID_LEGACY);
         assert_eq!(d.selected_mc().as_deref(), Some("1.21.1"), "b1.7.3 ya no está: queda la primera");
+    }
+
+    #[test]
+    fn cambiar_la_version_deja_elegido_lo_actual_y_avisa_lo_nuevo() {
+        let env = env();
+        let instance = Instance { name: "Mi mundo".into(), mc_version: "1.20.4".into(), loader: ModLoader::Fabric, loader_version: Some("0.15.0".into()), ..Instance::default() };
+        let mut d = DialogScreen::change_version(UiTheme::default(), &env.loc, &env.paths, &instance);
+        // No pide nombre, RAM ni usuario.
+        assert!(d.form.dropdown_mut(ID_NAME).is_none() && d.form.dropdown_mut(ID_LOADER).is_some());
+        d.set_manifest(Ok(manifest()));
+        assert_eq!(d.selected_mc().as_deref(), Some("1.20.4"));
+        for loader in ["Fabric", "Forge", "Quilt", "NeoForge"] {
+            let versions = if loader == "Fabric" { vec!["0.16.0".to_string(), "0.15.0".to_string()] } else { Vec::new() };
+            d.set_loader_versions("1.20.4", loader, versions);
+        }
+        // Quedan elegidos el loader y su versión actuales.
+        assert_eq!(d.selected_loader().as_deref(), Some("Fabric"));
+        assert_eq!(d.form.selected(ID_LOADER_VERSION), Some(1));
+        // Elegir otra versión de Minecraft y aplicar devuelve lo elegido.
+        let events = d.try_apply();
+        assert_eq!(events, vec![DialogEvent::VersionChosen { instance: "Mi mundo".into(), mc: "1.20.4".into(), loader: "Fabric".into(), loader_version: Some("0.15.0".into()) }]);
+    }
+
+    #[test]
+    fn cambiar_la_version_marca_las_casillas_si_la_actual_es_un_snapshot() {
+        let env = env();
+        let instance = Instance { name: "i".into(), mc_version: "24w40a".into(), ..Instance::default() };
+        let mut d = DialogScreen::change_version(UiTheme::default(), &env.loc, &env.paths, &instance);
+        d.set_manifest(Ok(manifest()));
+        assert_eq!(d.form.checked(ID_SNAPSHOTS), Some(true));
+        assert_eq!(d.selected_mc().as_deref(), Some("24w40a"));
     }
 
     #[test]

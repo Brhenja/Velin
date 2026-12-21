@@ -2,6 +2,7 @@ use std::fs;
 use std::path::Path;
 
 use super::paths::Paths;
+use crate::models::instance::ModLoader;
 use crate::models::Instance;
 
 /// Todas las instancias de `data\instances` (las carpetas con un `instance.json` válido), ordenadas por nombre.
@@ -67,6 +68,58 @@ fn check_new_name(paths: &Paths, name: &str) -> Result<String, String> {
         return Err("Ya existe una instancia con ese nombre.".to_string());
     }
     Ok(name)
+}
+
+/// Cambia la versión de Minecraft y/o el loader de una instancia, conservando mundos, mods y configuración. Borra lo que dependía de
+/// la versión anterior (nativos, archivos de versión, librerías del loader y sus marcas): se baja de nuevo la próxima vez que se juegue.
+pub fn change_version(paths: &Paths, instance: &mut Instance, mc_version: &str, loader: ModLoader, loader_version: Option<&str>) -> Result<(), String> {
+    let new_loader_version = if loader == ModLoader::Vanilla { None } else { loader_version.map(str::to_string) };
+    let mc_changed = !instance.mc_version.eq_ignore_ascii_case(mc_version);
+    let loader_changed = instance.loader != loader || !instance.loader_version.clone().unwrap_or_default().eq_ignore_ascii_case(new_loader_version.as_deref().unwrap_or(""));
+    if !mc_changed && !loader_changed {
+        return Ok(());
+    }
+    let dir = instance.instance_dir(paths);
+    // Nativos: se vuelven a extraer en el próximo lanzamiento.
+    let _ = clear_dir(&instance.natives_dir(paths));
+    // Archivos de versión: si cambió Minecraft se borra todo (incluido el .jar del cliente viejo); si solo cambió el loader, se
+    // conserva el .jar y se borran los perfiles del loader anterior.
+    if let Ok(entries) = std::fs::read_dir(instance.versions_dir(paths)) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                let _ = std::fs::remove_dir_all(&path);
+            } else if mc_changed {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+    }
+    // Librerías propias del loader (Forge/NeoForge) y marcas de "ya instalado".
+    let _ = std::fs::remove_dir_all(dir.join("libraries"));
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            if entry.file_name().to_string_lossy().starts_with(".velin-loader-") {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
+    instance.mc_version = mc_version.to_string();
+    instance.loader = loader;
+    instance.loader_version = new_loader_version;
+    instance.save(paths).map_err(|e| format!("No se pudo guardar la instancia: {e}"))
+}
+
+/// Vacía una carpeta sin borrarla.
+fn clear_dir(dir: &std::path::Path) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(dir)?.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            let _ = std::fs::remove_dir_all(&path);
+        } else {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+    Ok(())
 }
 
 /// Le cambia el nombre a una instancia (se renombra su carpeta). Devuelve la instancia con el nombre nuevo.
@@ -305,5 +358,35 @@ mod tests {
         assert!(duplicate(&paths, &a, "x/y").is_err());
         assert!(duplicate(&paths, &a, "").is_err());
         assert_eq!(load_all(&paths).len(), 2);
+    }
+
+    #[test]
+    fn cambiar_la_version_limpia_lo_que_depende_de_ella_y_conserva_el_resto() {
+        let paths = Paths::new(temp_dir("cambiar-version"));
+        let mut instance = Instance { name: "i".into(), mc_version: "1.20.1".into(), loader: ModLoader::Forge, loader_version: Some("47.2.0".into()), ..Instance::default() };
+        instance.ensure_folders(&paths).unwrap();
+        let dir = instance.instance_dir(&paths);
+        std::fs::write(instance.natives_dir(&paths).join("a.dll"), b"x").unwrap();
+        std::fs::write(instance.versions_dir(&paths).join("1.20.1.jar"), b"x").unwrap();
+        std::fs::create_dir_all(instance.versions_dir(&paths).join("forge-47.2.0")).unwrap();
+        std::fs::create_dir_all(dir.join("libraries")).unwrap();
+        std::fs::write(dir.join(".velin-loader-forge"), b"x").unwrap();
+        std::fs::write(instance.game_dir(&paths).join("saves").join("mundo.txt"), b"m").unwrap();
+        instance.save(&paths).unwrap();
+        // Solo cambia el loader: el .jar del cliente se conserva.
+        change_version(&paths, &mut instance, "1.20.1", ModLoader::Fabric, Some("0.15.7")).unwrap();
+        assert_eq!((instance.loader, instance.loader_version.as_deref()), (ModLoader::Fabric, Some("0.15.7")));
+        assert!(instance.versions_dir(&paths).join("1.20.1.jar").exists() && !instance.versions_dir(&paths).join("forge-47.2.0").exists());
+        assert!(!dir.join("libraries").exists() && !dir.join(".velin-loader-forge").exists() && !instance.natives_dir(&paths).join("a.dll").exists());
+        // Cambia Minecraft: se borra todo lo de versiones, pero los mundos quedan.
+        change_version(&paths, &mut instance, "1.21", ModLoader::Vanilla, Some("ignorado")).unwrap();
+        assert_eq!((instance.mc_version.as_str(), instance.loader_version.clone()), ("1.21", None));
+        assert!(!instance.versions_dir(&paths).join("1.20.1.jar").exists());
+        assert!(instance.game_dir(&paths).join("saves").join("mundo.txt").exists());
+        assert_eq!(instances_loaded(&paths), "1.21");
+    }
+
+    fn instances_loaded(paths: &Paths) -> String {
+        load_all(paths).remove(0).mc_version
     }
 }

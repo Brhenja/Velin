@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use proto_propio::screen::{Action, MainEvent, MainScreen, MenuAction, Texts, MENU, WINDOW_HEIGHT, WINDOW_WIDTH};
 use proto_propio::accounts_screen::{AccountsEvent, AccountsScreen, ACCOUNTS_SIZE};
+use proto_propio::launch_options_screen::{LaunchOptionsEvent, LaunchOptionsScreen, LAUNCH_SIZE};
 use proto_propio::mods_screen::{ModsEvent, ModsScreen, MODS_SIZE};
 use proto_propio::content_screen::{ContentEvent, ContentScreen, CONTENT_SIZE};
 use proto_propio::details_screen::{DetailsEvent, DetailsScreen, ImageSlot, DETAILS_SIZE};
@@ -208,6 +209,8 @@ enum UserEvent {
     ModCategories(Result<Vec<(String, String)>, String>),
     /// Llegaron las versiones de un mod para elegir.
     ModVersions(Result<(ContentProject, Vec<VersionChoice>), String>),
+    /// Se cerró el diálogo de elegir el Java (`None` = se canceló).
+    JavaChosen(Option<String>),
     /// Se abrió la ventana de Mods: busca de una vez.
     ModsOpened,
     /// Llegaron los detalles de un mod.
@@ -615,6 +618,7 @@ child_screens! {
     Versions(VersionScreen, VersionEvent, |_s| VERSIONS_SIZE),
     Content(ContentScreen, ContentEvent, |_s| CONTENT_SIZE),
     Details(DetailsScreen, DetailsEvent, |_s| DETAILS_SIZE),
+    LaunchOptions(LaunchOptionsScreen, LaunchOptionsEvent, |_s| LAUNCH_SIZE),
     Dialog(DialogScreen, DialogEvent, |s| s.size()),
 }
 
@@ -628,6 +632,8 @@ struct Child {
 enum Pending {
     Settings,
     Accounts,
+    /// Las opciones de lanzamiento de la instancia con ese nombre.
+    LaunchOptions(String),
     /// Elegir una versión: el nombre, el texto de ayuda y el texto de cada versión.
     Versions(String, String, Vec<String>),
     /// La ventana de detalles de un mod.
@@ -1038,6 +1044,12 @@ impl App {
                     }
                 }
             }
+            UserEvent::JavaChosen(path) => {
+                self.choosing_sound = false;
+                if let (Some(path), Some(s)) = (path, self.children.iter_mut().find_map(|c| if let ChildKind::LaunchOptions(s) = &mut c.kind { Some(s) } else { None })) {
+                    s.set_java_path(&path);
+                }
+            }
             UserEvent::DetailImage(slot, image) => {
                 if let Some(d) = self.children.iter_mut().find_map(|c| if let ChildKind::Details(d) = &mut c.kind { Some(d) } else { None }) {
                     d.set_image(slot, image);
@@ -1425,7 +1437,21 @@ impl App {
     fn open_new_instance(&mut self) {
         let dialog = DialogScreen::new_instance(self.ui_theme.clone(), &self.loc, &self.paths, self.app_settings.default_ram_mb, &self.app_settings.default_username);
         self.open_dialog(dialog);
-        // La lista de versiones sale de internet: se pide en otro hilo.
+        self.request_manifest();
+    }
+
+    /// "Cambiar versión / loader": el mismo diálogo que "Nueva instancia", con lo actual de la instancia ya elegido.
+    fn open_change_version(&mut self, instance: &Instance) {
+        if self.new_instance_window().is_some() {
+            return;
+        }
+        let dialog = DialogScreen::change_version(self.ui_theme.clone(), &self.loc, &self.paths, instance);
+        self.open_dialog(dialog);
+        self.request_manifest();
+    }
+
+    /// La lista de versiones de Minecraft sale de internet: se pide en otro hilo.
+    fn request_manifest(&self) {
         let proxy = self.notifier();
         let client = HttpClient::from_settings(&self.app_settings);
         let paths = self.paths.clone();
@@ -1494,7 +1520,7 @@ impl App {
         let Some(instance) = self.selected_instance().cloned() else {
             return;
         };
-        let changes_folder = matches!(action, MenuAction::Duplicate | MenuAction::Rename | MenuAction::Delete);
+        let changes_folder = matches!(action, MenuAction::Duplicate | MenuAction::Rename | MenuAction::Delete | MenuAction::ChangeVersion);
         if changes_folder && (self.playing || self.copying) {
             self.screen.set_status("Esperá a que se cierre el juego o termine la copia.");
             return;
@@ -1521,6 +1547,12 @@ impl App {
             }
             MenuAction::Rename => self.ask_instance_text("rename", "ctx_rename", &instance.name, &instance.name),
             MenuAction::Duplicate => self.ask_instance_text("duplicate", "ctx_duplicate", &instance.name, &format!("{} (2)", instance.name)),
+            MenuAction::LaunchOptions => {
+                if !self.pending.iter().any(|p| matches!(p, Pending::LaunchOptions(_))) && !self.children.iter().any(|c| matches!(c.kind, ChildKind::LaunchOptions(_))) {
+                    self.pending.push(Pending::LaunchOptions(instance.name.clone()));
+                }
+            }
+            MenuAction::ChangeVersion => self.open_change_version(&instance),
             MenuAction::MoveToGroup => self.ask_instance_text("group", "ctx_group", &instance.name, &instance.group),
             _ => self.screen.set_status("Esa parte todavía no está en Velin 2.0."),
         }
@@ -1662,6 +1694,14 @@ impl App {
                 Pending::Content(kind, world) => {
                     let Some(built) = self.build_content_child(kind, world.as_deref()) else { continue };
                     built
+                }
+                Pending::LaunchOptions(name) => {
+                    let Some(instance) = self.all_instances.iter().find(|i| i.name == name).cloned() else { continue };
+                    let accounts = AccountManager::new(self.paths.clone()).load_all().into_iter().map(|a| (a.id.clone(), a.display())).collect();
+                    let javas = velin_core::services::java_info::scan_system(&self.paths).into_iter().map(|j| (j.label(), j.exe_path.to_string_lossy().to_string())).collect();
+                    // Graal y Semeru todavía no se instalan desde Velin 2.0: no hay ninguno disponible.
+                    let screen = LaunchOptionsScreen::new(self.ui_theme.clone(), &self.loc, &instance, accounts, javas, false, false);
+                    (ChildKind::LaunchOptions(screen), self.loc.t("lo_title").replace("{0}", &name))
                 }
                 Pending::Details(project) => {
                     let title = project.title.clone();
@@ -2367,6 +2407,47 @@ impl App {
         }
     }
 
+    fn handle_launch_options_event(&mut self, id: WindowId, event: LaunchOptionsEvent) {
+        match event {
+            LaunchOptionsEvent::DragWindow => self.drag_child(id),
+            LaunchOptionsEvent::Minimize => self.minimize_all(),
+            LaunchOptionsEvent::Close => self.close_child(id),
+            LaunchOptionsEvent::Browse => {
+                if !self.choosing_sound {
+                    self.choosing_sound = true;
+                    let owner = self.children.iter().find(|c| c.win.window.id() == id).map_or(0, |c| window_handle(&c.win.window));
+                    let proxy = self.notifier();
+                    std::thread::spawn(move || {
+                        proxy.send(UserEvent::JavaChosen(pick_file(owner, "Java (java.exe; javaw.exe)\0java.exe;javaw.exe\0Todos\0*.*\0\0")));
+                    });
+                }
+            }
+            LaunchOptionsEvent::Save { instance, values } => {
+                let Some(mut item) = self.all_instances.iter().find(|i| i.name == instance).cloned() else { return };
+                item.account_id = values.account_id;
+                item.java_runtime = values.java_runtime;
+                item.java_path = values.java_path;
+                item.window_width = values.window_width;
+                item.window_height = values.window_height;
+                item.fullscreen = values.fullscreen;
+                item.join_server = values.join_server;
+                item.join_world = values.join_world;
+                item.extra_game_args = values.extra_game_args;
+                match item.save(&self.paths) {
+                    Ok(()) => {
+                        self.close_child(id);
+                        self.reload_instances(Some(instance), None);
+                    }
+                    Err(e) => {
+                        if let Some(s) = self.children.iter_mut().find_map(|c| if let ChildKind::LaunchOptions(s) = &mut c.kind { Some(s) } else { None }) {
+                            s.set_message(&format!("No se pudo guardar: {e}"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     /// Instala la versión de modpack elegida como instancia nueva.
     fn install_pack_version(&mut self, id: WindowId, project: ContentProject, choice: Option<VersionChoice>) {
         self.version_for_pack = false;
@@ -2541,6 +2622,20 @@ impl App {
                 }
                 DialogEvent::OpenUrl(url) => open_target(&url),
                 DialogEvent::NeedLoaderVersions { mc, loader } => self.fetch_loader_versions(mc, loader),
+                DialogEvent::VersionChosen { instance, mc, loader, loader_version } => {
+                    self.close_child(id);
+                    let Some(mut item) = self.all_instances.iter().find(|i| i.name == instance).cloned() else { return };
+                    let loader = velin_core::models::instance::ModLoader::from_name(&loader).unwrap_or(velin_core::models::instance::ModLoader::Vanilla);
+                    match instances::change_version(&self.paths, &mut item, &mc, loader, loader_version.as_deref()) {
+                        Ok(()) => {
+                            self.reload_instances(Some(instance), None);
+                            let done = self.loc.t("cv_done").replace("{0}", &mc).replace("{1}", item.loader.name());
+                            self.screen.set_status(done);
+                        }
+                        Err(e) => self.screen.set_status(e),
+                    }
+                    return;
+                }
                 DialogEvent::Created(name) => {
                     self.close_child(id);
                     self.reload_instances(Some(name), None);
@@ -2579,6 +2674,7 @@ impl App {
                 ChildEvent::Mods(e) => self.handle_mods_event(id, e),
                 ChildEvent::Versions(e) => self.handle_version_event(id, e),
                 ChildEvent::Content(e) => self.handle_content_event(id, e),
+                ChildEvent::LaunchOptions(e) => self.handle_launch_options_event(id, e),
                 ChildEvent::Details(e) => match e {
                     DetailsEvent::LoadImage(slot, urls) => self.spawn_image(slot, urls),
                     DetailsEvent::DragWindow => self.drag_child(id),
