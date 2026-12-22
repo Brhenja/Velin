@@ -53,6 +53,7 @@ macro_rules! form_screen_basics {
 }
 
 pub mod accounts_screen;
+pub mod backups_screen;
 pub mod content_screen;
 pub mod details_screen;
 pub mod dialogs;

@@ -11,12 +11,13 @@ use proto_propio::screen::{Action, MainEvent, MainScreen, MenuAction, Texts, MEN
 use proto_propio::accounts_screen::{AccountsEvent, AccountsScreen, ACCOUNTS_SIZE};
 use proto_propio::launch_options_screen::{LaunchOptionsEvent, LaunchOptionsScreen, LAUNCH_SIZE};
 use proto_propio::mods_screen::{ModsEvent, ModsScreen, MODS_SIZE};
+use proto_propio::backups_screen::{BackupsEvent, BackupsScreen, BACKUPS_SIZE};
 use proto_propio::content_screen::{ContentEvent, ContentScreen, CONTENT_SIZE};
 use proto_propio::details_screen::{DetailsEvent, DetailsScreen, ImageSlot, DETAILS_SIZE};
 use proto_propio::version_screen::{VersionEvent, VersionScreen, VERSIONS_SIZE};
 use velin_core::services::mod_browser::{self, SearchPage, SearchRequest, VersionChoice};
 use velin_core::services::mod_installer::{self, CurseForge, Modrinth, UpdateInfo};
-use velin_core::services::{content_installer, modpack_installer};
+use velin_core::services::{backups, content_installer, modpack_installer};
 use velin_core::services::project_details::{self, ProjectDetails};
 use velin_core::services::mods;
 use proto_propio::dialogs::{DialogEvent, DialogScreen};
@@ -181,6 +182,14 @@ impl Notifier {
 }
 
 /// Lo que los hilos de fondo (el que prepara y lanza el juego) le cuentan a la ventana.
+/// Lo que estaba esperando una copia de seguridad automática.
+#[derive(Clone, Debug)]
+enum AfterBackup {
+    DeleteInstance(String),
+    ChangeVersion { instance: String, mc: String, loader: String, loader_version: Option<String> },
+    ApplyModUpdates,
+}
+
 enum UserEvent {
     Message(String),
     Percent(f32),
@@ -209,6 +218,10 @@ enum UserEvent {
     ModCategories(Result<Vec<(String, String)>, String>),
     /// Llegaron las versiones de un mod para elegir.
     ModVersions(Result<(ContentProject, Vec<VersionChoice>), String>),
+    /// Terminó una copia o una restauración: el aviso para la ventana de copias (o el error).
+    BackupResult(Result<String, String>),
+    /// Terminó la copia automática de antes de una acción: con éxito sigue la acción, con error se avisa y se cancela.
+    BackupGate(Result<(), String>, AfterBackup),
     /// Se cerró el diálogo de elegir el Java (`None` = se canceló).
     JavaChosen(Option<String>),
     /// Se abrió la ventana de Mods: busca de una vez.
@@ -619,6 +632,7 @@ child_screens! {
     Content(ContentScreen, ContentEvent, |_s| CONTENT_SIZE),
     Details(DetailsScreen, DetailsEvent, |_s| DETAILS_SIZE),
     LaunchOptions(LaunchOptionsScreen, LaunchOptionsEvent, |_s| LAUNCH_SIZE),
+    Backups(BackupsScreen, BackupsEvent, |_s| BACKUPS_SIZE),
     Dialog(DialogScreen, DialogEvent, |s| s.size()),
 }
 
@@ -632,6 +646,8 @@ struct Child {
 enum Pending {
     Settings,
     Accounts,
+    /// Las copias de seguridad de la instancia con ese nombre.
+    Backups(String),
     /// Las opciones de lanzamiento de la instancia con ese nombre.
     LaunchOptions(String),
     /// Elegir una versión: el nombre, el texto de ayuda y el texto de cada versión.
@@ -724,6 +740,8 @@ struct App {
     installing: bool,
     /// Las actualizaciones de mods que se encontraron y todavía no se instalaron.
     found_updates: Vec<UpdateInfo>,
+    /// La copia automática ya se hizo: la acción que la esperaba puede seguir.
+    backup_cleared: bool,
     /// El mod y las versiones que se están mostrando en la ventana de "Elegir versión".
     version_target: Option<(ContentProject, Vec<VersionChoice>)>,
     /// La ventana de versiones es de un modpack (y no de un mod).
@@ -783,6 +801,7 @@ impl App {
             frame: None,
             installing: false,
             found_updates: Vec::new(),
+            backup_cleared: false,
             version_target: None,
             version_for_pack: false,
         };
@@ -1044,6 +1063,37 @@ impl App {
                     }
                 }
             }
+            UserEvent::BackupResult(result) => {
+                let instance = self.children.iter().find_map(|c| if let ChildKind::Backups(s) = &c.kind { Some(s.instance.clone()) } else { None });
+                let found = instance.and_then(|n| self.all_instances.iter().find(|i| i.name == n).cloned());
+                let list = found.map(|i| backups::list_backups(&self.paths, &i));
+                if let Some(s) = self.children.iter_mut().find_map(|c| if let ChildKind::Backups(s) = &mut c.kind { Some(s) } else { None }) {
+                    s.set_busy(false);
+                    if let Some(list) = list {
+                        s.set_backups(list);
+                    }
+                    s.set_message(&result.unwrap_or_else(|e| e));
+                }
+            }
+            UserEvent::BackupGate(result, next) => match result {
+                Ok(()) => {
+                    self.backup_cleared = true;
+                    match next {
+                        AfterBackup::DeleteInstance(name) => self.delete_instance(&name),
+                        AfterBackup::ChangeVersion { instance, mc, loader, loader_version } => self.apply_version_change(instance, mc, loader, loader_version),
+                        AfterBackup::ApplyModUpdates => self.handle_mods_event_any(ModsEvent::ApplyUpdates),
+                    }
+                    self.backup_cleared = false;
+                }
+                // Sin copia no se sigue: borrar o cambiar de versión con los mundos sin respaldar sería arriesgado.
+                Err(e) => {
+                    let text = self.loc.t("backup_failed_continue").replace("{0}", &e).replace("\n\n¿Continuar de todas formas?", "");
+                    self.screen.set_status(text);
+                    if let Some((_, s)) = self.mods_window() {
+                        s.set_busy(false);
+                    }
+                }
+            },
             UserEvent::JavaChosen(path) => {
                 self.choosing_sound = false;
                 if let (Some(path), Some(s)) = (path, self.children.iter_mut().find_map(|c| if let ChildKind::LaunchOptions(s) = &mut c.kind { Some(s) } else { None })) {
@@ -1487,11 +1537,6 @@ impl App {
         let Some(instance) = self.selected_instance().cloned() else {
             return;
         };
-        // Todavía no existe la copia de seguridad previa: si está activada, es más seguro no borrar.
-        if self.app_settings.backup_worlds_enabled {
-            self.screen.set_status("Las copias de seguridad antes de eliminar todavía no están en Velin 2.0: desactivalas en Ajustes para eliminar desde acá.");
-            return;
-        }
         if !self.app_settings.confirm_delete {
             self.delete_instance(&instance.name);
             return;
@@ -1505,6 +1550,10 @@ impl App {
         let Some(instance) = self.all_instances.iter().find(|i| i.name == name).cloned() else {
             return;
         };
+        // Los mundos se copian antes de borrar (las copias quedan fuera de la instancia, en data/backups).
+        if !self.backup_gate(&instance, "delete", AfterBackup::DeleteInstance(name.to_string())) {
+            return;
+        }
         match instances::delete(&self.paths, &instance) {
             Ok(()) => {
                 self.reload_instances(None, None);
@@ -1553,6 +1602,11 @@ impl App {
                 }
             }
             MenuAction::ChangeVersion => self.open_change_version(&instance),
+            MenuAction::Backups => {
+                if !self.pending.iter().any(|p| matches!(p, Pending::Backups(_))) && !self.children.iter().any(|c| matches!(c.kind, ChildKind::Backups(_))) {
+                    self.pending.push(Pending::Backups(instance.name.clone()));
+                }
+            }
             MenuAction::MoveToGroup => self.ask_instance_text("group", "ctx_group", &instance.name, &instance.group),
             _ => self.screen.set_status("Esa parte todavía no está en Velin 2.0."),
         }
@@ -1694,6 +1748,11 @@ impl App {
                 Pending::Content(kind, world) => {
                     let Some(built) = self.build_content_child(kind, world.as_deref()) else { continue };
                     built
+                }
+                Pending::Backups(name) => {
+                    let Some(instance) = self.all_instances.iter().find(|i| i.name == name).cloned() else { continue };
+                    let screen = BackupsScreen::new(self.ui_theme.clone(), &self.loc, &name, backups::list_backups(&self.paths, &instance));
+                    (ChildKind::Backups(screen), self.loc.t("bk_title").replace("{0}", &name))
                 }
                 Pending::LaunchOptions(name) => {
                     let Some(instance) = self.all_instances.iter().find(|i| i.name == name).cloned() else { continue };
@@ -2407,6 +2466,75 @@ impl App {
         }
     }
 
+    /// Si hay que hacer una copia de los mundos antes de seguir, la empieza en otro hilo y devuelve `false` (la acción sigue sola cuando
+    /// termina bien). Con la copia desactivada, sin mundos o ya hecha, devuelve `true`.
+    fn backup_gate(&mut self, instance: &Instance, reason: &'static str, next: AfterBackup) -> bool {
+        if std::mem::take(&mut self.backup_cleared) {
+            return true;
+        }
+        if !self.app_settings.backup_worlds_enabled || !backups::has_worlds(&self.paths, instance) {
+            return true;
+        }
+        self.screen.set_status(self.loc.t("status_backup"));
+        let (paths, instance, proxy) = (self.paths.clone(), instance.clone(), self.notifier());
+        std::thread::spawn(move || {
+            let result = backups::backup_worlds(&paths, &instance, reason).map(|_| ());
+            proxy.send(UserEvent::BackupGate(result, next));
+        });
+        false
+    }
+
+    fn handle_backups_event(&mut self, id: WindowId, event: BackupsEvent) {
+        let instance = self.children.iter().find_map(|c| if let ChildKind::Backups(s) = &c.kind { Some(s.instance.clone()) } else { None }).and_then(|n| self.all_instances.iter().find(|i| i.name == n).cloned());
+        match event {
+            BackupsEvent::DragWindow => self.drag_child(id),
+            BackupsEvent::Minimize => self.minimize_all(),
+            BackupsEvent::Close => self.close_child(id),
+            BackupsEvent::OpenFolder => {
+                if let Some(instance) = &instance {
+                    let dir = backups::backup_dir_for(&self.paths, instance);
+                    let _ = std::fs::create_dir_all(&dir);
+                    open_folder(&dir);
+                }
+            }
+            BackupsEvent::Create => {
+                let Some(instance) = instance else { return };
+                if !backups::has_worlds(&self.paths, &instance) {
+                    let text = self.loc.t("bk_no_worlds");
+                    if let Some(s) = self.children.iter_mut().find_map(|c| if let ChildKind::Backups(s) = &mut c.kind { Some(s) } else { None }) {
+                        s.set_message(&text);
+                    }
+                    return;
+                }
+                self.start_backup_job("Haciendo copia de seguridad de los mundos...", move |paths| {
+                    backups::backup_worlds(paths, &instance, "manual").map(|file| file.map_or_else(String::new, |f| format!("{}", f.display())))
+                });
+            }
+            BackupsEvent::Restore(path) => {
+                let when = backups::list_backups(&self.paths, &instance.unwrap_or_default()).iter().find(|b| b.path == path).map(|b| proto_propio::backups_screen::format_when(b.created)).unwrap_or_default();
+                let message = self.loc.t("bk_confirm_restore").replace("{0}", &when);
+                let dialog = DialogScreen::confirm(self.ui_theme.clone(), "Velin", &message, &self.loc.t("bk_restore"), &self.loc.t("btn_cancel"), &format!("restore_backup:{}", path.display()));
+                self.open_dialog(dialog);
+            }
+            BackupsEvent::Delete(path) => {
+                let dialog = DialogScreen::confirm(self.ui_theme.clone(), "Velin", &self.loc.t("bk_confirm_delete"), &self.loc.t("bk_delete"), &self.loc.t("btn_cancel"), &format!("delete_backup:{}", path.display()));
+                self.open_dialog(dialog);
+            }
+        }
+    }
+
+    /// Un trabajo con los mundos en otro hilo (copiar o restaurar): la ventana de copias queda ocupada hasta que avisa.
+    fn start_backup_job(&mut self, working_text: &str, job: impl FnOnce(&velin_core::services::paths::Paths) -> Result<String, String> + Send + 'static) {
+        if let Some(s) = self.children.iter_mut().find_map(|c| if let ChildKind::Backups(s) = &mut c.kind { Some(s) } else { None }) {
+            s.set_busy(true);
+            s.set_message(working_text);
+        }
+        let (paths, proxy) = (self.paths.clone(), self.notifier());
+        std::thread::spawn(move || {
+            proxy.send(UserEvent::BackupResult(job(&paths)));
+        });
+    }
+
     fn handle_launch_options_event(&mut self, id: WindowId, event: LaunchOptionsEvent) {
         match event {
             LaunchOptionsEvent::DragWindow => self.drag_child(id),
@@ -2448,6 +2576,23 @@ impl App {
         }
     }
 
+    /// Cambia la versión de Minecraft o el loader de una instancia (antes, copia de los mundos si está activada).
+    fn apply_version_change(&mut self, instance: String, mc: String, loader: String, loader_version: Option<String>) {
+        let Some(mut item) = self.all_instances.iter().find(|i| i.name == instance).cloned() else { return };
+        if !self.backup_gate(&item, "version", AfterBackup::ChangeVersion { instance: instance.clone(), mc: mc.clone(), loader: loader.clone(), loader_version: loader_version.clone() }) {
+            return;
+        }
+        let loader = velin_core::models::instance::ModLoader::from_name(&loader).unwrap_or(velin_core::models::instance::ModLoader::Vanilla);
+        match instances::change_version(&self.paths, &mut item, &mc, loader, loader_version.as_deref()) {
+            Ok(()) => {
+                self.reload_instances(Some(instance), None);
+                let done = self.loc.t("cv_done").replace("{0}", &mc).replace("{1}", item.loader.name());
+                self.screen.set_status(done);
+            }
+            Err(e) => self.screen.set_status(e),
+        }
+    }
+
     /// Instala la versión de modpack elegida como instancia nueva.
     fn install_pack_version(&mut self, id: WindowId, project: ContentProject, choice: Option<VersionChoice>) {
         self.version_for_pack = false;
@@ -2476,6 +2621,11 @@ impl App {
             };
             send(UserEvent::ModpackInstalled(result));
         });
+    }
+
+    /// Manda un evento a la propia ventana (para seguir en el próximo ciclo).
+    fn proxy_send(&self, event: UserEvent) {
+        let _ = self.proxy.send_event(event);
     }
 
     fn notifier(&self) -> Notifier {
@@ -2517,6 +2667,12 @@ impl App {
             ModsEvent::ApplyUpdates => {
                 let Some(instance) = self.mods_instance() else { return };
                 if self.installing || self.found_updates.is_empty() {
+                    return;
+                }
+                if !self.backup_gate(&instance, "mods", AfterBackup::ApplyModUpdates) {
+                    if let Some((_, s)) = self.mods_window() {
+                        s.set_busy(true);
+                    }
                     return;
                 }
                 self.installing = true;
@@ -2624,16 +2780,7 @@ impl App {
                 DialogEvent::NeedLoaderVersions { mc, loader } => self.fetch_loader_versions(mc, loader),
                 DialogEvent::VersionChosen { instance, mc, loader, loader_version } => {
                     self.close_child(id);
-                    let Some(mut item) = self.all_instances.iter().find(|i| i.name == instance).cloned() else { return };
-                    let loader = velin_core::models::instance::ModLoader::from_name(&loader).unwrap_or(velin_core::models::instance::ModLoader::Vanilla);
-                    match instances::change_version(&self.paths, &mut item, &mc, loader, loader_version.as_deref()) {
-                        Ok(()) => {
-                            self.reload_instances(Some(instance), None);
-                            let done = self.loc.t("cv_done").replace("{0}", &mc).replace("{1}", item.loader.name());
-                            self.screen.set_status(done);
-                        }
-                        Err(e) => self.screen.set_status(e),
-                    }
+                    self.apply_version_change(instance, mc, loader, loader_version);
                     return;
                 }
                 DialogEvent::Created(name) => {
@@ -2653,7 +2800,17 @@ impl App {
                 }
                 DialogEvent::Confirmed(tag) => {
                     self.close_child(id);
-                    if let Some(name) = tag.strip_prefix("delete:") {
+                    if let Some(path) = tag.strip_prefix("restore_backup:") {
+                        let path = std::path::PathBuf::from(path);
+                        let instance = self.children.iter().find_map(|c| if let ChildKind::Backups(s) = &c.kind { Some(s.instance.clone()) } else { None }).and_then(|n| self.all_instances.iter().find(|i| i.name == n).cloned());
+                        if let Some(instance) = instance {
+                            let restored = self.loc.t("bk_restored");
+                            self.start_backup_job(&self.loc.t("bk_restoring"), move |paths| backups::restore(paths, &instance, &path).map(|()| restored));
+                        }
+                    } else if let Some(path) = tag.strip_prefix("delete_backup:") {
+                        let _ = backups::delete(std::path::Path::new(path));
+                        self.proxy_send(UserEvent::BackupResult(Ok(String::new())));
+                    } else if let Some(name) = tag.strip_prefix("delete:") {
                         self.delete_instance(name);
                     } else if let Some(account_id) = tag.strip_prefix("remove_account:") {
                         self.remove_account(account_id);
@@ -2675,6 +2832,7 @@ impl App {
                 ChildEvent::Versions(e) => self.handle_version_event(id, e),
                 ChildEvent::Content(e) => self.handle_content_event(id, e),
                 ChildEvent::LaunchOptions(e) => self.handle_launch_options_event(id, e),
+                ChildEvent::Backups(e) => self.handle_backups_event(id, e),
                 ChildEvent::Details(e) => match e {
                     DetailsEvent::LoadImage(slot, urls) => self.spawn_image(slot, urls),
                     DetailsEvent::DragWindow => self.drag_child(id),
