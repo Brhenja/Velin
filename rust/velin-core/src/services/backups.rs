@@ -207,12 +207,17 @@ mod tests {
 
     fn setup(name: &str) -> (Paths, Instance) {
         let paths = Paths::new(temp_dir(name));
-        let instance = Instance { name: "Mi: mundo".into(), ..Instance::default() };
+        let instance = Instance { name: "Mi mundo".into(), ..Instance::default() };
         let world = saves_dir(&paths, &instance).join("Mundo1");
         std::fs::create_dir_all(world.join("region")).unwrap();
         std::fs::write(world.join("level.dat"), b"nivel").unwrap();
         std::fs::write(world.join("region").join("r.0.0.mca"), b"region").unwrap();
         (paths, instance)
+    }
+
+    #[test]
+    fn el_nombre_de_la_carpeta_de_copias_no_tiene_simbolos_prohibidos() {
+        assert_eq!(safe_name("Mi: mundo?"), "Mi_ mundo_");
     }
 
     #[test]
@@ -232,7 +237,7 @@ mod tests {
 
         let (paths, instance) = setup("backups");
         let file = backup_worlds(&paths, &instance, "manual").unwrap().unwrap();
-        assert!(file.starts_with(paths.backups_dir().join("Mi_ mundo")));
+        assert!(file.starts_with(paths.backups_dir().join("Mi mundo")));
         let listed = list_backups(&paths, &instance);
         assert_eq!((listed.len(), listed[0].reason.as_str()), (1, "manual"));
         assert!(listed[0].size_bytes > 0 && listed[0].created > 1_700_000_000);
