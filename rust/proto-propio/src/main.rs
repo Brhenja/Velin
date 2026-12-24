@@ -17,7 +17,7 @@ use proto_propio::details_screen::{DetailsEvent, DetailsScreen, ImageSlot, DETAI
 use proto_propio::version_screen::{VersionEvent, VersionScreen, VERSIONS_SIZE};
 use velin_core::services::mod_browser::{self, SearchPage, SearchRequest, VersionChoice};
 use velin_core::services::mod_installer::{self, CurseForge, Modrinth, UpdateInfo};
-use velin_core::services::{backups, content_installer, modpack_installer};
+use velin_core::services::{backups, content_installer, modpack_installer, shortcut};
 use velin_core::services::project_details::{self, ProjectDetails};
 use velin_core::services::mods;
 use proto_propio::dialogs::{DialogEvent, DialogScreen};
@@ -222,6 +222,10 @@ enum UserEvent {
     BackupResult(Result<String, String>),
     /// Terminó la copia automática de antes de una acción: con éxito sigue la acción, con error se avisa y se cancela.
     BackupGate(Result<(), String>, AfterBackup),
+    /// Se cerró el diálogo de "Guardar como" de la exportación (nombre de la instancia y dónde; `None` = se canceló).
+    ExportPath(String, Option<String>),
+    /// Terminó de exportar: el aviso o el error.
+    ExportDone(Result<String, String>),
     /// Se cerró el diálogo de elegir el Java (`None` = se canceló).
     JavaChosen(Option<String>),
     /// Se abrió la ventana de Mods: busca de una vez.
@@ -316,9 +320,18 @@ fn window_handle(window: &Window) -> isize {
     0
 }
 
-/// El diálogo "Abrir" de Windows, solo para WAV. `None` si se canceló.
-#[cfg(windows)]
+/// El diálogo "Abrir" de Windows. `None` si se canceló.
 fn pick_file(owner: isize, filter: &str) -> Option<String> {
+    file_dialog(owner, filter, None)
+}
+
+/// El diálogo "Guardar como" de Windows, con un nombre ya escrito (la extensión se agrega sola). `None` si se canceló.
+fn save_file(owner: isize, filter: &str, default_name: &str) -> Option<String> {
+    file_dialog(owner, filter, Some(default_name))
+}
+
+#[cfg(windows)]
+fn file_dialog(owner: isize, filter: &str, save_as: Option<&str>) -> Option<String> {
     /// `OPENFILENAMEW` de comdlg32.
     #[repr(C)]
     struct OpenFileName {
@@ -349,12 +362,20 @@ fn pick_file(owner: isize, filter: &str) -> Option<String> {
     #[link(name = "comdlg32")]
     extern "system" {
         fn GetOpenFileNameW(data: *mut OpenFileName) -> i32;
+        fn GetSaveFileNameW(data: *mut OpenFileName) -> i32;
     }
+    const OFN_OVERWRITEPROMPT: u32 = 0x2;
     const OFN_NOCHANGEDIR: u32 = 0x8;
     const OFN_PATHMUSTEXIST: u32 = 0x800;
     const OFN_FILEMUSTEXIST: u32 = 0x1000;
     let filter: Vec<u16> = filter.encode_utf16().collect();
     let mut file = vec![0u16; 1024];
+    if let Some(name) = save_as {
+        for (slot, unit) in file.iter_mut().zip(name.encode_utf16().take(1000)) {
+            *slot = unit;
+        }
+    }
+    let extension: Vec<u16> = "zip\0".encode_utf16().collect();
     // SAFETY: todo en cero es válido para esta estructura; los punteros apuntan a búferes que viven durante la llamada.
     let chosen = unsafe {
         let mut data: OpenFileName = std::mem::zeroed();
@@ -363,15 +384,21 @@ fn pick_file(owner: isize, filter: &str) -> Option<String> {
         data.filter = filter.as_ptr();
         data.file = file.as_mut_ptr();
         data.max_file = file.len() as u32;
-        data.flags = OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST | OFN_FILEMUSTEXIST;
-        GetOpenFileNameW(&mut data) != 0
+        if save_as.is_some() {
+            data.flags = OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST | OFN_OVERWRITEPROMPT;
+            data.default_extension = extension.as_ptr();
+            GetSaveFileNameW(&mut data) != 0
+        } else {
+            data.flags = OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST | OFN_FILEMUSTEXIST;
+            GetOpenFileNameW(&mut data) != 0
+        }
     };
     let end = file.iter().position(|&c| c == 0).unwrap_or(0);
     (chosen && end > 0).then(|| String::from_utf16_lossy(&file[..end]))
 }
 
 #[cfg(not(windows))]
-fn pick_file(_owner: isize, _filter: &str) -> Option<String> {
+fn file_dialog(_owner: isize, _filter: &str, _save_as: Option<&str>) -> Option<String> {
     None
 }
 
@@ -740,6 +767,8 @@ struct App {
     installing: bool,
     /// Las actualizaciones de mods que se encontraron y todavía no se instalaron.
     found_updates: Vec<UpdateInfo>,
+    /// Una instancia para jugar apenas abra Velin (viene de `--jugar "Nombre"`, el argumento de los accesos directos).
+    auto_play: Option<String>,
     /// La copia automática ya se hizo: la acción que la esperaba puede seguir.
     backup_cleared: bool,
     /// El mod y las versiones que se están mostrando en la ventana de "Elegir versión".
@@ -802,6 +831,7 @@ impl App {
             installing: false,
             found_updates: Vec::new(),
             backup_cleared: false,
+            auto_play: shortcut::parse_play_argument(&std::env::args().collect::<Vec<_>>()),
             version_target: None,
             version_for_pack: false,
         };
@@ -1094,6 +1124,28 @@ impl App {
                     }
                 }
             },
+            UserEvent::ExportPath(name, path) => {
+                let (Some(path), Some(instance)) = (path, self.all_instances.iter().find(|i| i.name == name).cloned()) else {
+                    self.choosing_sound = false;
+                    return;
+                };
+                self.choosing_sound = false;
+                self.copying = true;
+                self.screen.set_status(self.loc.t("status_exporting"));
+                let (paths, proxy) = (self.paths.clone(), self.notifier());
+                std::thread::spawn(move || {
+                    let result = instances::export_zip(&paths, &instance, std::path::Path::new(&path)).map(|()| path);
+                    proxy.send(UserEvent::ExportDone(result));
+                });
+            }
+            UserEvent::ExportDone(result) => {
+                self.copying = false;
+                let text = match result {
+                    Ok(path) => self.loc.t("export_done").replace("{0}", &path),
+                    Err(e) => format!("{} {e}", self.loc.t("error_operation")),
+                };
+                self.screen.set_status(text);
+            }
             UserEvent::JavaChosen(path) => {
                 self.choosing_sound = false;
                 if let (Some(path), Some(s)) = (path, self.children.iter_mut().find_map(|c| if let ChildKind::LaunchOptions(s) = &mut c.kind { Some(s) } else { None })) {
@@ -1602,6 +1654,21 @@ impl App {
                 }
             }
             MenuAction::ChangeVersion => self.open_change_version(&instance),
+            MenuAction::Export => {
+                if !self.choosing_sound {
+                    self.choosing_sound = true;
+                    let (name, proxy) = (instance.name.clone(), self.notifier());
+                    std::thread::spawn(move || {
+                        let path = save_file(0, &format!("{}\0*.zip\0\0", "Instancia de Velin (*.zip)"), &format!("{name}.zip"));
+                        proxy.send(UserEvent::ExportPath(name, path));
+                    });
+                }
+            }
+            MenuAction::Shortcut => {
+                let message = format!("¿Dónde querés el acceso directo de «{}»?", instance.name);
+                let dialog = DialogScreen::choice(self.ui_theme.clone(), &self.loc.t("shortcut_where_title"), &message, "Escritorio", "Menú Inicio", &self.loc.t("btn_cancel"), &format!("shortcut:{}", instance.name));
+                self.open_dialog(dialog);
+            }
             MenuAction::Backups => {
                 if !self.pending.iter().any(|p| matches!(p, Pending::Backups(_))) && !self.children.iter().any(|c| matches!(c.kind, ChildKind::Backups(_))) {
                     self.pending.push(Pending::Backups(instance.name.clone()));
@@ -2800,7 +2867,15 @@ impl App {
                 }
                 DialogEvent::Confirmed(tag) => {
                     self.close_child(id);
-                    if let Some(path) = tag.strip_prefix("restore_backup:") {
+                    if let Some((name, place)) = tag.strip_prefix("shortcut:").and_then(|t| t.rsplit_once(':')) {
+                        let place = if place == "1" { shortcut::Where::Desktop } else { shortcut::Where::StartMenu };
+                        let result = std::env::current_exe().map_err(|e| e.to_string()).and_then(|exe| shortcut::create(name, place, &exe));
+                        let text = match result {
+                            Ok(path) => self.loc.t("shortcut_done").replace("{0}", &path.display().to_string()),
+                            Err(e) => self.loc.t("shortcut_error").replace("{0}", &e),
+                        };
+                        self.screen.set_status(text);
+                    } else if let Some(path) = tag.strip_prefix("restore_backup:") {
                         let path = std::path::PathBuf::from(path);
                         let instance = self.children.iter().find_map(|c| if let ChildKind::Backups(s) = &c.kind { Some(s.instance.clone()) } else { None }).and_then(|n| self.all_instances.iter().find(|i| i.name == n).cloned());
                         if let Some(instance) = instance {
@@ -3163,6 +3238,15 @@ impl ApplicationHandler<UserEvent> for App {
         win.window.request_redraw();
         self.main = Some(win);
         self.context = Some(context);
+        // Abierto desde un acceso directo: elige esa instancia y la juega.
+        if let Some(name) = self.auto_play.take() {
+            if self.all_instances.iter().any(|i| i.name == name) {
+                self.reload_instances(Some(name), None);
+                self.start_launch();
+            } else {
+                self.screen.set_status(format!("No se encontró la instancia «{name}»."));
+            }
+        }
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {

@@ -70,6 +70,44 @@ fn check_new_name(paths: &Paths, name: &str) -> Result<String, String> {
     Ok(name)
 }
 
+/// Exporta la instancia a un .zip (sin nativos ni el log): se puede volver a importar en otra PC. Falla si no se pudo escribir.
+pub fn export_zip(paths: &Paths, instance: &Instance, zip_path: &std::path::Path) -> Result<(), String> {
+    let root = instance.instance_dir(paths);
+    let result = (|| {
+        let _ = std::fs::remove_file(zip_path);
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(zip_path).map_err(|e| e.to_string())?);
+        let options = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated).compression_level(Some(1));
+        add_to_zip(&mut zip, &root, "", options)?;
+        zip.finish().map_err(|e| e.to_string())?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(zip_path);
+    }
+    result
+}
+
+fn add_to_zip(zip: &mut zip::ZipWriter<std::fs::File>, dir: &std::path::Path, prefix: &str, options: zip::write::SimpleFileOptions) -> Result<(), String> {
+    for entry in std::fs::read_dir(dir).map_err(|e| e.to_string())?.flatten() {
+        let file_name = entry.file_name().to_string_lossy().to_string();
+        // Lo que se vuelve a generar solo: los nativos y el log del último lanzamiento.
+        if prefix.is_empty() && (file_name.eq_ignore_ascii_case("natives") || file_name.eq_ignore_ascii_case("velin-launch.log")) {
+            continue;
+        }
+        let name = if prefix.is_empty() { file_name } else { format!("{prefix}/{file_name}") };
+        let kind = entry.file_type().map_err(|e| e.to_string())?;
+        if kind.is_dir() {
+            zip.add_directory(format!("{name}/"), options).map_err(|e| e.to_string())?;
+            add_to_zip(zip, &entry.path(), &name, options)?;
+        } else if kind.is_file() {
+            zip.start_file(&name, options).map_err(|e| e.to_string())?;
+            let mut file = std::fs::File::open(entry.path()).map_err(|e| format!("No se pudo leer {name}: {e}"))?;
+            std::io::copy(&mut file, zip).map_err(|e| format!("No se pudo copiar {name}: {e}"))?;
+        }
+    }
+    Ok(())
+}
+
 /// Cambia la versión de Minecraft y/o el loader de una instancia, conservando mundos, mods y configuración. Borra lo que dependía de
 /// la versión anterior (nativos, archivos de versión, librerías del loader y sus marcas): se baja de nuevo la próxima vez que se juegue.
 pub fn change_version(paths: &Paths, instance: &mut Instance, mc_version: &str, loader: ModLoader, loader_version: Option<&str>) -> Result<(), String> {
@@ -384,6 +422,24 @@ mod tests {
         assert!(!instance.versions_dir(&paths).join("1.20.1.jar").exists());
         assert!(instance.game_dir(&paths).join("saves").join("mundo.txt").exists());
         assert_eq!(instances_loaded(&paths), "1.21");
+    }
+
+    #[test]
+    fn exportar_lleva_todo_menos_nativos_y_log() {
+        let paths = Paths::new(temp_dir("exportar"));
+        let instance = Instance { name: "i".into(), mc_version: "1.21".into(), ..Instance::default() };
+        instance.ensure_folders(&paths).unwrap();
+        instance.save(&paths).unwrap();
+        std::fs::write(instance.game_dir(&paths).join("options.txt"), b"x").unwrap();
+        std::fs::write(instance.natives_dir(&paths).join("a.dll"), b"x").unwrap();
+        std::fs::write(instance.instance_dir(&paths).join("velin-launch.log"), b"x").unwrap();
+        let zip_path = paths.base_dir().join("i.zip");
+        export_zip(&paths, &instance, &zip_path).unwrap();
+        let zip = zip::ZipArchive::new(std::fs::File::open(&zip_path).unwrap()).unwrap();
+        let names: Vec<String> = zip.file_names().map(str::to_string).collect();
+        assert!(names.iter().any(|n| n == "instance.json"), "{names:?}");
+        assert!(names.iter().any(|n| n.ends_with("options.txt")));
+        assert!(!names.iter().any(|n| n.starts_with("natives") || n == "velin-launch.log"));
     }
 
     fn instances_loaded(paths: &Paths) -> String {

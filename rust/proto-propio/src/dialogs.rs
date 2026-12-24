@@ -30,6 +30,7 @@ const ID_RAM: &str = "ram";
 const ID_USERNAME: &str = "username";
 const ID_OK: &str = "ok";
 const ID_CANCEL: &str = "cancel";
+const ID_SECOND: &str = "second";
 const ID_PROMPT: &str = "prompt";
 const ID_OPEN: &str = "open";
 
@@ -99,6 +100,8 @@ struct NewState {
 
 struct ConfirmState {
     tag: String,
+    /// Con tres botones: cada uno de los dos primeros responde con la etiqueta más ":1" o ":2".
+    choice: bool,
 }
 
 struct PromptState {
@@ -147,8 +150,23 @@ impl DialogScreen {
             form,
             title: TitleBar::new(title, CONFIRM_SIZE.0, Some(RgbaImage::velin_icon())),
             size: CONFIRM_SIZE,
-            kind: Kind::Confirm(ConfirmState { tag: tag.to_string() }),
+            kind: Kind::Confirm(ConfirmState { tag: tag.to_string(), choice: false }),
         }
+    }
+
+    /// Una pregunta con dos respuestas y "cancelar": al elegir vuelve `DialogEvent::Confirmed` con `tag` más ":1" o ":2".
+    pub fn choice(theme: velin_ui::UiTheme, title: &str, message: &str, first: &str, second: &str, cancel: &str, tag: &str) -> DialogScreen {
+        let mut dialog = DialogScreen::confirm(theme, title, message, first, cancel, tag);
+        dialog.form.remove(ID_CANCEL);
+        dialog.form.remove(ID_OK);
+        let button = |x: f32, label: &str| Control::Button(Button::new(r(x, 104.0, 100.0, 32.0), label, ButtonStyle::Normal).with_font_size(13.0));
+        dialog.form.add(ID_OK, button(92.0, first));
+        dialog.form.add(ID_SECOND, button(200.0, second));
+        dialog.form.add(ID_CANCEL, button(308.0, cancel));
+        if let Kind::Confirm(c) = &mut dialog.kind {
+            c.choice = true;
+        }
+        dialog
     }
 
     /// Un pedido de texto con "aceptar" y "cancelar". Al aceptar vuelve `DialogEvent::Prompted` con `tag` y lo escrito.
@@ -603,6 +621,7 @@ impl DialogScreen {
                         out.push(DialogEvent::Close);
                     } else if id == ID_OK {
                         let answer = match &self.kind {
+                            Kind::Confirm(c) if c.choice => Some(DialogEvent::Confirmed(format!("{}:1", c.tag))),
                             Kind::Confirm(c) => Some(DialogEvent::Confirmed(c.tag.clone())),
                             Kind::Prompt(p) => Some(DialogEvent::Prompted { tag: p.tag.clone(), value: self.form.text_of(ID_PROMPT).unwrap_or_default().trim().to_string() }),
                             Kind::New(_) | Kind::DeviceCode(_) => None,
@@ -616,6 +635,10 @@ impl DialogScreen {
                                     out.extend(self.try_create());
                                 }
                             }
+                        }
+                    } else if id == ID_SECOND {
+                        if let Kind::Confirm(c) = &self.kind {
+                            out.push(DialogEvent::Confirmed(format!("{}:2", c.tag)));
                         }
                     } else if id == ID_OPEN {
                         if let Kind::DeviceCode(d) = &self.kind {
@@ -905,6 +928,16 @@ mod tests {
         d.form.set_checked(ID_LEGACY, false);
         d.handle_changed(ID_LEGACY);
         assert_eq!(d.selected_mc().as_deref(), Some("1.21.1"), "b1.7.3 ya no está: queda la primera");
+    }
+
+    #[test]
+    fn la_pregunta_de_dos_respuestas_avisa_cual_se_eligio() {
+        let mut d = DialogScreen::choice(UiTheme::default(), "t", "¿Dónde?", "Escritorio", "Menú Inicio", "Cancelar", "shortcut:Mi mundo");
+        let events = d.convert(vec![FormEvent::Activated(ID_OK.to_string())]);
+        assert_eq!(events, vec![DialogEvent::Confirmed("shortcut:Mi mundo:1".into())]);
+        let events = d.convert(vec![FormEvent::Activated(ID_SECOND.to_string())]);
+        assert_eq!(events, vec![DialogEvent::Confirmed("shortcut:Mi mundo:2".into())]);
+        assert_eq!(d.convert(vec![FormEvent::Activated(ID_CANCEL.to_string())]), vec![DialogEvent::Close]);
     }
 
     #[test]

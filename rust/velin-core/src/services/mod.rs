@@ -33,6 +33,7 @@ pub mod modpack_installer;
 pub mod mod_installer;
 pub mod mods;
 pub mod project_details;
+pub mod shortcut;
 pub mod parallel;
 pub mod paths;
 pub mod platform;
