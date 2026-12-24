@@ -188,6 +188,7 @@ enum AfterBackup {
     DeleteInstance(String),
     ChangeVersion { instance: String, mc: String, loader: String, loader_version: Option<String> },
     ApplyModUpdates,
+    UpdateModpack { instance: String, choice: VersionChoice },
 }
 
 enum UserEvent {
@@ -222,6 +223,12 @@ enum UserEvent {
     BackupResult(Result<String, String>),
     /// Terminó la copia automática de antes de una acción: con éxito sigue la acción, con error se avisa y se cancela.
     BackupGate(Result<(), String>, AfterBackup),
+    /// Terminó de crear el acceso directo: dónde quedó o el error.
+    ShortcutDone(Result<std::path::PathBuf, String>),
+    /// Un aviso de avance para la pantalla principal.
+    MainStatus(String),
+    /// Terminó de actualizar un modpack: la instancia y lo que hay que bajar a mano.
+    ModpackUpdated(String, Result<Vec<String>, String>),
     /// Se cerró el diálogo de "Guardar como" de la exportación (nombre de la instancia y dónde; `None` = se canceló).
     ExportPath(String, Option<String>),
     /// Terminó de exportar: el aviso o el error.
@@ -775,6 +782,8 @@ struct App {
     version_target: Option<(ContentProject, Vec<VersionChoice>)>,
     /// La ventana de versiones es de un modpack (y no de un mod).
     version_for_pack: bool,
+    /// La ventana de versiones es para actualizar el modpack de esta instancia.
+    version_update: Option<String>,
 }
 
 impl App {
@@ -834,6 +843,7 @@ impl App {
             auto_play: shortcut::parse_play_argument(&std::env::args().collect::<Vec<_>>()),
             version_target: None,
             version_for_pack: false,
+            version_update: None,
         };
         let group = app.app_settings.group_filter.clone();
         app.reload_instances(None, Some(group));
@@ -1112,6 +1122,7 @@ impl App {
                         AfterBackup::DeleteInstance(name) => self.delete_instance(&name),
                         AfterBackup::ChangeVersion { instance, mc, loader, loader_version } => self.apply_version_change(instance, mc, loader, loader_version),
                         AfterBackup::ApplyModUpdates => self.handle_mods_event_any(ModsEvent::ApplyUpdates),
+                        AfterBackup::UpdateModpack { instance, choice } => self.update_modpack(instance, choice),
                     }
                     self.backup_cleared = false;
                 }
@@ -1137,6 +1148,24 @@ impl App {
                     let result = instances::export_zip(&paths, &instance, std::path::Path::new(&path)).map(|()| path);
                     proxy.send(UserEvent::ExportDone(result));
                 });
+            }
+            UserEvent::ShortcutDone(result) => {
+                let text = match result {
+                    Ok(path) => self.loc.t("shortcut_done").replace("{0}", &path.display().to_string()),
+                    Err(e) => self.loc.t("shortcut_error").replace("{0}", &e),
+                };
+                self.screen.set_status(text);
+            }
+            UserEvent::MainStatus(text) => self.screen.set_status(text),
+            UserEvent::ModpackUpdated(name, result) => {
+                self.copying = false;
+                let text = match result {
+                    Ok(skipped) if skipped.is_empty() => format!("Modpack de «{name}» actualizado. Lo que ya no está quedó en modpack-update-trash."),
+                    Ok(skipped) => format!("Modpack actualizado. Hay que bajar a mano desde CurseForge: {}.", skipped.iter().take(3).cloned().collect::<Vec<_>>().join(", ")),
+                    Err(e) => e,
+                };
+                self.reload_instances(Some(name), None);
+                self.screen.set_status(text);
             }
             UserEvent::ExportDone(result) => {
                 self.copying = false;
@@ -1621,7 +1650,7 @@ impl App {
         let Some(instance) = self.selected_instance().cloned() else {
             return;
         };
-        let changes_folder = matches!(action, MenuAction::Duplicate | MenuAction::Rename | MenuAction::Delete | MenuAction::ChangeVersion);
+        let changes_folder = matches!(action, MenuAction::Duplicate | MenuAction::Rename | MenuAction::Delete | MenuAction::ChangeVersion | MenuAction::UpdateModpack);
         if changes_folder && (self.playing || self.copying) {
             self.screen.set_status("Esperá a que se cierre el juego o termine la copia.");
             return;
@@ -1654,6 +1683,23 @@ impl App {
                 }
             }
             MenuAction::ChangeVersion => self.open_change_version(&instance),
+            MenuAction::UpdateModpack => {
+                if !modpack_installer::can_update(&self.paths, &instance) {
+                    let text = self.loc.t("mpu_not_available");
+                    self.screen.set_status(text);
+                    return;
+                }
+                let source = if instance.modpack_source.eq_ignore_ascii_case("curseforge") { ContentSource::CurseForge } else { ContentSource::Modrinth };
+                self.version_for_pack = true;
+                self.version_update = Some(instance.name.clone());
+                self.screen.set_status("Buscando versiones...");
+                let project = ContentProject { source, id: instance.modpack_project_id.clone(), title: instance.name.clone(), author: String::new(), description: String::new(), downloads: 0, url: String::new() };
+                let (key, proxy) = (self.app_settings.curse_forge_api_key.clone(), self.notifier());
+                std::thread::spawn(move || {
+                    let result = mod_browser::pack_versions(project.source, &project.id, &key).map(|v| (project, v));
+                    proxy.send(UserEvent::ModVersions(result));
+                });
+            }
             MenuAction::Export => {
                 if !self.choosing_sound {
                     self.choosing_sound = true;
@@ -1675,7 +1721,6 @@ impl App {
                 }
             }
             MenuAction::MoveToGroup => self.ask_instance_text("group", "ctx_group", &instance.name, &instance.group),
-            _ => self.screen.set_status("Esa parte todavía no está en Velin 2.0."),
         }
     }
 
@@ -2214,6 +2259,7 @@ impl App {
         let Some(instance) = self.mods_instance() else { return };
         let key = self.app_settings.curse_forge_api_key.clone();
         self.version_for_pack = false;
+        self.version_update = None;
         if let Some((_, s)) = self.mods_window() {
             s.set_busy(true);
             s.set_message("Buscando versiones...");
@@ -2304,6 +2350,7 @@ impl App {
             ContentEvent::PickVersion(project) => {
                 let key = self.app_settings.curse_forge_api_key.clone();
                 self.version_for_pack = true;
+                self.version_update = None;
                 if let Some((_, s)) = self.content_window() {
                     s.set_busy(true);
                     s.set_message("Buscando versiones...");
@@ -2428,7 +2475,9 @@ impl App {
 
     /// Un aviso en la ventana que pidió la lista de versiones (Mods o Contenido), y la deja usable de nuevo.
     fn picker_message(&mut self, text: &str) {
-        if self.version_for_pack {
+        if self.version_update.is_some() {
+            self.screen.set_status(text);
+        } else if self.version_for_pack {
             if let Some((_, s)) = self.content_window() {
                 s.set_busy(false);
                 s.set_message(text);
@@ -2447,9 +2496,18 @@ impl App {
                 self.version_target = None;
                 self.close_child(id);
                 self.picker_message("");
+                self.version_update = None;
             }
             VersionEvent::Install(index) => {
                 let Some((project, choices)) = self.version_target.take() else { return };
+                if let Some(name) = self.version_update.take() {
+                    self.version_for_pack = false;
+                    self.close_child(id);
+                    if let Some(choice) = choices.into_iter().nth(index) {
+                        self.update_modpack(name, choice);
+                    }
+                    return;
+                }
                 if self.version_for_pack {
                     self.install_pack_version(id, project, choices.into_iter().nth(index));
                     return;
@@ -2658,6 +2716,26 @@ impl App {
             }
             Err(e) => self.screen.set_status(e),
         }
+    }
+
+    /// Actualiza el modpack de una instancia a la versión elegida (antes, copia de los mundos si está activada).
+    fn update_modpack(&mut self, name: String, choice: VersionChoice) {
+        let Some(mut instance) = self.all_instances.iter().find(|i| i.name == name).cloned() else { return };
+        if self.playing || self.copying {
+            self.screen.set_status("Esperá a que se cierre el juego o termine la copia.");
+            return;
+        }
+        if !self.backup_gate(&instance, "modpack", AfterBackup::UpdateModpack { instance: name.clone(), choice: choice.clone() }) {
+            return;
+        }
+        // Mientras tanto no se puede jugar ni tocar la carpeta.
+        self.copying = true;
+        self.screen.set_status("Actualizando el modpack...");
+        let (paths, key, proxy) = (self.paths.clone(), self.app_settings.curse_forge_api_key.clone(), self.notifier());
+        std::thread::spawn(move || {
+            let result = modpack_installer::update_to(&paths, &mut instance, &key, choice, &mut |t| proxy.send(UserEvent::MainStatus(t.to_string())));
+            proxy.send(UserEvent::ModpackUpdated(name, result));
+        });
     }
 
     /// Instala la versión de modpack elegida como instancia nueva.
@@ -2869,12 +2947,13 @@ impl App {
                     self.close_child(id);
                     if let Some((name, place)) = tag.strip_prefix("shortcut:").and_then(|t| t.rsplit_once(':')) {
                         let place = if place == "1" { shortcut::Where::Desktop } else { shortcut::Where::StartMenu };
-                        let result = std::env::current_exe().map_err(|e| e.to_string()).and_then(|exe| shortcut::create(name, place, &exe));
-                        let text = match result {
-                            Ok(path) => self.loc.t("shortcut_done").replace("{0}", &path.display().to_string()),
-                            Err(e) => self.loc.t("shortcut_error").replace("{0}", &e),
-                        };
-                        self.screen.set_status(text);
+                        // PowerShell tarda un par de segundos en arrancar: va en otro hilo para que la ventana no se trabe.
+                        let (name, proxy) = (name.to_string(), self.notifier());
+                        self.screen.set_status("Creando el acceso directo...");
+                        std::thread::spawn(move || {
+                            let result = std::env::current_exe().map_err(|e| e.to_string()).and_then(|exe| shortcut::create(&name, place, &exe));
+                            proxy.send(UserEvent::ShortcutDone(result));
+                        });
                     } else if let Some(path) = tag.strip_prefix("restore_backup:") {
                         let path = std::path::PathBuf::from(path);
                         let instance = self.children.iter().find_map(|c| if let ChildKind::Backups(s) = &c.kind { Some(s.instance.clone()) } else { None }).and_then(|n| self.all_instances.iter().find(|i| i.name == n).cloned());

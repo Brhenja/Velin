@@ -8,10 +8,10 @@ use serde_json::Value;
 
 use crate::models::instance::{Instance, ModLoader};
 use crate::models::modrinth::{InstalledMod, InstalledModsIndex};
-use crate::services::file_downloader::{download, DownloadOptions};
+use crate::services::file_downloader::{download, sha1_file, DownloadOptions};
 use crate::services::http::HttpClient;
-use crate::services::instances::{sanitize_name, unique_name};
-use crate::services::mod_installer::{save_index, CurseForge, Modrinth};
+use crate::services::instances::{change_version, sanitize_name, unique_name};
+use crate::services::mod_installer::{load_index, save_index, CfCatalog, CurseForge, ModCatalog, Modrinth};
 use crate::services::paths::Paths;
 
 /// Un archivo que el modpack pide bajar.
@@ -103,11 +103,12 @@ pub fn parse_cf_manifest(json: &str) -> Result<(PackPlan, Vec<(i32, i32)>), Stri
     Ok((PackPlan { mc_version, loader, loader_version, files: Vec::new(), override_dirs: vec![overrides] }, ids))
 }
 
-/// Copia las carpetas `override_dirs` del zip a la carpeta del juego. Devuelve cuántos archivos copió.
-fn extract_overrides(archive: &Path, dirs: &[String], game_dir: &Path) -> Result<usize, String> {
+/// Copia las carpetas `override_dirs` del zip a la carpeta del juego y devuelve las rutas (relativas, con `/`) que trae el pack.
+/// Con `keep` se puede pedir que un archivo que ya existe no se pise (al actualizar: la configuración del usuario se respeta).
+fn extract_overrides(archive: &Path, dirs: &[String], game_dir: &Path, keep: &dyn Fn(&str) -> bool) -> Result<Vec<String>, String> {
     let file = std::fs::File::open(archive).map_err(|e| e.to_string())?;
     let mut zip = zip::ZipArchive::new(file).map_err(|e| format!("El modpack está dañado: {e}"))?;
-    let mut copied = 0;
+    let mut listed = Vec::new();
     for i in 0..zip.len() {
         let mut entry = zip.by_index(i).map_err(|e| e.to_string())?;
         if entry.is_dir() {
@@ -115,16 +116,119 @@ fn extract_overrides(archive: &Path, dirs: &[String], game_dir: &Path) -> Result
         }
         let name = entry.name().replace('\\', "/");
         let Some(relative) = dirs.iter().find_map(|d| name.strip_prefix(&format!("{d}/"))) else { continue };
-        let Some(relative) = safe_relative(relative) else { continue };
-        let dest = game_dir.join(relative);
+        let Some(path) = safe_relative(relative) else { continue };
+        let dest = game_dir.join(path);
+        listed.push(relative.to_string());
+        if dest.exists() && keep(relative) {
+            continue;
+        }
         if let Some(parent) = dest.parent() {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
         let mut out = std::fs::File::create(&dest).map_err(|e| format!("No se pudo copiar {name}: {e}"))?;
         std::io::copy(&mut entry, &mut out).map_err(|e| format!("No se pudo copiar {name}: {e}"))?;
-        copied += 1;
     }
-    Ok(copied)
+    Ok(listed)
+}
+
+/// El archivo de la instancia con la lista de lo que puso el modpack: al actualizar se sabe qué se puede quitar.
+const FILE_LIST: &str = "modpack-files.json";
+
+fn read_file_list(paths: &Paths, instance: &Instance) -> Vec<String> {
+    std::fs::read_to_string(instance.instance_dir(paths).join(FILE_LIST)).ok().and_then(|t| serde_json::from_str(t.trim_start_matches('\u{feff}')).ok()).unwrap_or_default()
+}
+
+fn write_file_list(paths: &Paths, instance: &Instance, mut files: Vec<String>) {
+    files.sort();
+    files.dedup();
+    if let Ok(text) = serde_json::to_string_pretty(&files) {
+        let _ = std::fs::write(instance.instance_dir(paths).join(FILE_LIST), text);
+    }
+}
+
+/// Solo se pueden actualizar los modpacks que Velin instaló (hay que saber qué archivos puso).
+pub fn can_update(paths: &Paths, instance: &Instance) -> bool {
+    !instance.modpack_source.is_empty() && !instance.modpack_project_id.is_empty() && instance.instance_dir(paths).join(FILE_LIST).is_file()
+}
+
+/// Las carpetas donde el modpack manda: ahí un archivo suyo se reemplaza. Lo demás (configuraciones, opciones) solo se agrega si falta.
+fn is_managed(relative: &str) -> bool {
+    ["mods/", "resourcepacks/", "shaderpacks/", "datapacks/", "kubejs/", "scripts/"].iter().any(|d| relative.to_ascii_lowercase().starts_with(d))
+}
+
+/// Aplica una versión nueva del modpack sobre una instancia. Conserva mundos, opciones, configuraciones y los mods agregados a mano.
+/// Lo que el pack viejo tenía y el nuevo no, va a `modpack-update-trash` (no se borra). Devuelve lo que hay que bajar a mano.
+pub fn update_instance(
+    paths: &Paths,
+    instance: &mut Instance,
+    plan: &PackPlan,
+    archive: &Path,
+    origin: &PackOrigin,
+    fetch: &mut dyn FnMut(&PackFile, &Path) -> Result<(), String>,
+    status: &mut dyn FnMut(&str),
+) -> Result<Vec<String>, String> {
+    if !can_update(paths, instance) {
+        return Err("Esta instancia no se puede actualizar: no se instaló como modpack desde Velin.".to_string());
+    }
+    let game = instance.game_dir(paths);
+    let old = read_file_list(paths, instance);
+    // Primero se baja todo lo nuevo: si falla a la mitad, todavía no se quitó nada.
+    let (mut listed, mut skipped, total) = (Vec::new(), Vec::new(), plan.files.len());
+    let mut index = load_index(paths, instance);
+    for (i, file) in plan.files.iter().enumerate() {
+        let relative = safe_relative(&file.path).ok_or("El modpack trae una ruta inválida.")?;
+        listed.push(file.path.replace('\\', "/"));
+        let dest = game.join(&relative);
+        let name = file.path.rsplit('/').next().unwrap_or(&file.path).to_string();
+        let same = dest.is_file() && file.sha1.as_ref().map_or(false, |h| sha1_file(&dest).map_or(false, |x| x.eq_ignore_ascii_case(h)));
+        if file.urls.is_empty() && !dest.is_file() {
+            skipped.push(name.clone());
+            continue;
+        }
+        if !same && !file.urls.is_empty() {
+            status(&format!("Actualizando archivos ({}/{total})...", i + 1));
+            if let Some(parent) = dest.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+            fetch(file, &dest)?;
+        }
+        if let Some((project, file_id)) = file.curseforge {
+            index.mods.retain(|m| !(m.source == "curseforge" && m.project_id == project.to_string()));
+            index.mods.push(InstalledMod { source: "curseforge".into(), project_id: project.to_string(), version_id: file_id.to_string(), filename: name, sha1: file.sha1.clone().unwrap_or_default(), ..InstalledMod::default() });
+        }
+    }
+    status("Copiando configuraciones...");
+    listed.extend(extract_overrides(archive, &plan.override_dirs, &game, &|relative| !is_managed(relative))?);
+
+    // Lo que ya no está en el pack se aparta.
+    let trash = instance.instance_dir(paths).join("modpack-update-trash");
+    for relative in old.iter().filter(|o| is_managed(o) && !listed.iter().any(|n| n.eq_ignore_ascii_case(o))) {
+        let Some(path) = safe_relative(relative) else { continue };
+        let source = game.join(&path);
+        // Si el usuario lo había desactivado, también se aparta esa versión.
+        for candidate in [source.clone(), PathBuf::from(format!("{}.disabled", source.display()))] {
+            if candidate.is_file() {
+                let dest = trash.join(&path).with_file_name(candidate.file_name().unwrap_or_default());
+                if let Some(parent) = dest.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                let _ = std::fs::remove_file(&dest);
+                let _ = std::fs::rename(&candidate, &dest);
+            }
+        }
+        index.mods.retain(|m| !relative.ends_with(&format!("/{}", m.filename)));
+    }
+
+    let loader_version = plan.loader_version.clone();
+    change_version(paths, instance, &plan.mc_version, plan.loader, loader_version.as_deref())?;
+    instance.modpack_source = origin.source.clone();
+    instance.modpack_project_id = origin.project_id.clone();
+    instance.modpack_version_id = origin.version_id.clone();
+    instance.modpack_version_name = origin.version_name.clone();
+    instance.save(paths).map_err(|e| format!("No se pudo guardar la instancia: {e}"))?;
+    write_file_list(paths, instance, listed);
+    let _ = save_index(paths, instance, &index);
+    Ok(skipped)
 }
 
 fn read_zip_text(archive: &Path, name: &str) -> Result<String, String> {
@@ -192,8 +296,10 @@ pub fn build_instance(
             }
         }
         status("Copiando configuraciones...");
-        extract_overrides(archive, &plan.override_dirs, &game)?;
+        let mut listed: Vec<String> = plan.files.iter().map(|f| f.path.replace('\\', "/")).collect();
+        listed.extend(extract_overrides(archive, &plan.override_dirs, &game, &|_| false)?);
         instance.save(paths).map_err(|e| format!("No se pudo guardar la instancia: {e}"))?;
+        write_file_list(paths, &instance, listed);
         if !index.mods.is_empty() {
             let _ = save_index(paths, &instance, &index);
         }
@@ -224,8 +330,22 @@ fn fetch_with(client: &HttpClient, file: &PackFile, dest: &Path) -> Result<(), S
     Err(format!("No se pudo bajar {}: {last}", file.path))
 }
 
-/// Instala un modpack de Modrinth (su versión más nueva) como instancia nueva.
-pub fn install_modrinth(paths: &Paths, defaults: (i32, &str), project_id: &str, title: &str, name: &str, chosen: Option<crate::models::modrinth::ModrinthVersion>, status: &mut dyn FnMut(&str)) -> Result<(String, Vec<String>), String> {
+/// Un modpack ya bajado y leído, listo para instalar o actualizar. El archivo temporal se borra solo.
+struct Prepared {
+    client: HttpClient,
+    archive: PathBuf,
+    plan: PackPlan,
+    origin: PackOrigin,
+}
+
+impl Drop for Prepared {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.archive);
+    }
+}
+
+/// Baja la versión elegida de un modpack de Modrinth (o la más nueva estable).
+fn prepare_modrinth(project_id: &str, chosen: Option<crate::models::modrinth::ModrinthVersion>, status: &mut dyn FnMut(&str)) -> Result<Prepared, String> {
     let modrinth = Modrinth::new();
     let version = match chosen {
         Some(v) => v,
@@ -236,23 +356,21 @@ pub fn install_modrinth(paths: &Paths, defaults: (i32, &str), project_id: &str, 
             versions.into_iter().nth(newest).ok_or("Este modpack no tiene versiones.")?
         }
     };
-    let version = &version;
     let file = version.files.iter().find(|f| f.primary && f.filename.ends_with(".mrpack")).or_else(|| version.files.iter().find(|f| f.filename.ends_with(".mrpack"))).ok_or("Esta versión del modpack no tiene un archivo .mrpack para instalar.")?;
-    let archive = temp_file("modpack.mrpack");
+    let mut prepared = Prepared {
+        client: modrinth.client.clone(),
+        archive: temp_file("modpack.mrpack"),
+        plan: parse_empty(),
+        origin: PackOrigin { source: "modrinth".into(), project_id: project_id.to_string(), version_id: version.id.clone(), version_name: version.name.clone() },
+    };
     status("Descargando el modpack...");
-    crate::services::mod_installer::ModCatalog::fetch(&modrinth, file, &archive)?;
-    let origin = PackOrigin { source: "modrinth".into(), project_id: project_id.to_string(), version_id: version.id.clone(), version_name: version.name.clone() };
-    let result = (|| {
-        let plan = parse_mrpack_index(&read_zip_text(&archive, "modrinth.index.json")?)?;
-        let client = &modrinth.client;
-        build_instance(paths, if name.trim().is_empty() { title } else { name }, &plan, &archive, &origin, defaults, &mut |f, d| fetch_with(client, f, d), status)
-    })();
-    let _ = std::fs::remove_file(&archive);
-    result
+    ModCatalog::fetch(&modrinth, file, &prepared.archive)?;
+    prepared.plan = parse_mrpack_index(&read_zip_text(&prepared.archive, "modrinth.index.json")?)?;
+    Ok(prepared)
 }
 
-/// Instala un modpack de CurseForge (su archivo más nuevo) como instancia nueva.
-pub fn install_curseforge(paths: &Paths, defaults: (i32, &str), cf_key: &str, project_id: i32, title: &str, name: &str, chosen: Option<crate::models::curseforge::CfFile>, status: &mut dyn FnMut(&str)) -> Result<(String, Vec<String>), String> {
+/// Lo mismo para CurseForge: además hay que preguntar la dirección y la carpeta de cada archivo.
+fn prepare_curseforge(cf_key: &str, project_id: i32, chosen: Option<crate::models::curseforge::CfFile>, status: &mut dyn FnMut(&str)) -> Result<Prepared, String> {
     let cf = CurseForge::new(cf_key)?;
     let latest = match chosen {
         Some(f) => f,
@@ -263,46 +381,80 @@ pub fn install_curseforge(paths: &Paths, defaults: (i32, &str), cf_key: &str, pr
             files.iter().find(|f| f.release_type == 1).or_else(|| files.first()).cloned().ok_or("Este modpack no tiene versiones.")?
         }
     };
-    let url = crate::services::mod_installer::CfCatalog::download_url(&cf, project_id, &latest).ok_or("El autor no permite bajar este modpack desde fuera de CurseForge.")?;
-    let archive = temp_file("modpack.zip");
+    let url = cf.download_url(project_id, &latest).ok_or("El autor no permite bajar este modpack desde fuera de CurseForge.")?;
+    let mut prepared = Prepared {
+        client: cf.client.clone(),
+        archive: temp_file("modpack.zip"),
+        plan: parse_empty(),
+        origin: PackOrigin { source: "curseforge".into(), project_id: project_id.to_string(), version_id: latest.id.to_string(), version_name: latest.display_name.clone() },
+    };
     status("Descargando el modpack...");
-    crate::services::mod_installer::CfCatalog::fetch(&cf, &url, &latest, &archive)?;
-    let origin = PackOrigin { source: "curseforge".into(), project_id: project_id.to_string(), version_id: latest.id.to_string(), version_name: latest.display_name.clone() };
-    let result = (|| {
-        let (mut plan, ids) = parse_cf_manifest(&read_zip_text(&archive, "manifest.json")?)?;
-        status("Consultando los archivos del modpack...");
-        let (mut by_file, mut class_of) = (std::collections::HashMap::new(), std::collections::HashMap::new());
-        for chunk in ids.chunks(200) {
-            let file_ids: Vec<i32> = chunk.iter().map(|(_, f)| *f).collect();
-            for f in cf.api.get_files_by_ids(&file_ids).map_err(|e| e.to_string())? {
-                by_file.insert(f.id, f);
-            }
-            let mod_ids: Vec<i32> = chunk.iter().map(|(p, _)| *p).collect();
-            for m in cf.api.get_mods_by_ids(&mod_ids).map_err(|e| e.to_string())? {
-                class_of.insert(m.id, m.class_id);
-            }
+    CfCatalog::fetch(&cf, &url, &latest, &prepared.archive)?;
+    let (mut plan, ids) = parse_cf_manifest(&read_zip_text(&prepared.archive, "manifest.json")?)?;
+    status("Consultando los archivos del modpack...");
+    let (mut by_file, mut class_of) = (std::collections::HashMap::new(), std::collections::HashMap::new());
+    for chunk in ids.chunks(200) {
+        let file_ids: Vec<i32> = chunk.iter().map(|(_, f)| *f).collect();
+        for f in cf.api.get_files_by_ids(&file_ids).map_err(|e| e.to_string())? {
+            by_file.insert(f.id, f);
         }
-        for (mod_id, file_id) in ids {
-            let Some(f) = by_file.get(&file_id) else { continue };
-            let folder = match class_of.get(&mod_id).copied().unwrap_or(6) {
-                12 => "resourcepacks",
-                6552 => "shaderpacks",
-                _ => "mods",
-            };
-            let url = crate::services::mod_installer::CfCatalog::download_url(&cf, mod_id, f);
-            plan.files.push(PackFile {
-                path: format!("{folder}/{}", Path::new(&f.file_name).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()),
-                urls: url.into_iter().filter(|u| u.starts_with("https://")).collect(),
-                sha1: f.hashes.iter().find(|h| h.algo == 1).map(|h| h.value.clone()),
-                size: f.file_length.max(0) as u64,
-                curseforge: (folder == "mods").then_some((mod_id, file_id)),
-            });
+        let mod_ids: Vec<i32> = chunk.iter().map(|(p, _)| *p).collect();
+        for m in cf.api.get_mods_by_ids(&mod_ids).map_err(|e| e.to_string())? {
+            class_of.insert(m.id, m.class_id);
         }
-        let client = &cf.client;
-        build_instance(paths, if name.trim().is_empty() { title } else { name }, &plan, &archive, &origin, defaults, &mut |f, d| fetch_with(client, f, d), status)
-    })();
-    let _ = std::fs::remove_file(&archive);
-    result
+    }
+    for (mod_id, file_id) in ids {
+        let Some(f) = by_file.get(&file_id) else { continue };
+        let folder = match class_of.get(&mod_id).copied().unwrap_or(6) {
+            12 => "resourcepacks",
+            6552 => "shaderpacks",
+            _ => "mods",
+        };
+        let url = cf.download_url(mod_id, f);
+        plan.files.push(PackFile {
+            path: format!("{folder}/{}", Path::new(&f.file_name).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()),
+            urls: url.into_iter().filter(|u| u.starts_with("https://")).collect(),
+            sha1: f.hashes.iter().find(|h| h.algo == 1).map(|h| h.value.clone()),
+            size: f.file_length.max(0) as u64,
+            curseforge: (folder == "mods").then_some((mod_id, file_id)),
+        });
+    }
+    prepared.plan = plan;
+    Ok(prepared)
+}
+
+fn parse_empty() -> PackPlan {
+    PackPlan { mc_version: String::new(), loader: ModLoader::Vanilla, loader_version: None, files: Vec::new(), override_dirs: Vec::new() }
+}
+
+fn install_prepared(paths: &Paths, defaults: (i32, &str), title: &str, name: &str, p: &Prepared, status: &mut dyn FnMut(&str)) -> Result<(String, Vec<String>), String> {
+    build_instance(paths, if name.trim().is_empty() { title } else { name }, &p.plan, &p.archive, &p.origin, defaults, &mut |f, d| fetch_with(&p.client, f, d), status)
+}
+
+/// Instala un modpack de Modrinth como instancia nueva.
+pub fn install_modrinth(paths: &Paths, defaults: (i32, &str), project_id: &str, title: &str, name: &str, chosen: Option<crate::models::modrinth::ModrinthVersion>, status: &mut dyn FnMut(&str)) -> Result<(String, Vec<String>), String> {
+    let prepared = prepare_modrinth(project_id, chosen, status)?;
+    install_prepared(paths, defaults, title, name, &prepared, status)
+}
+
+/// Instala un modpack de CurseForge como instancia nueva.
+#[allow(clippy::too_many_arguments)]
+pub fn install_curseforge(paths: &Paths, defaults: (i32, &str), cf_key: &str, project_id: i32, title: &str, name: &str, chosen: Option<crate::models::curseforge::CfFile>, status: &mut dyn FnMut(&str)) -> Result<(String, Vec<String>), String> {
+    let prepared = prepare_curseforge(cf_key, project_id, chosen, status)?;
+    install_prepared(paths, defaults, title, name, &prepared, status)
+}
+
+/// Pasa la instancia de un modpack a la versión elegida (de donde vino: Modrinth o CurseForge).
+pub fn update_to(paths: &Paths, instance: &mut Instance, cf_key: &str, choice: crate::services::mod_browser::VersionChoice, status: &mut dyn FnMut(&str)) -> Result<Vec<String>, String> {
+    use crate::services::mod_browser::VersionChoice;
+    let prepared = match choice {
+        VersionChoice::Modrinth(v) => prepare_modrinth(&instance.modpack_project_id, Some(v), status)?,
+        VersionChoice::CurseForge(f) => {
+            let id = instance.modpack_project_id.parse::<i32>().map_err(|_| "Número de modpack inválido.".to_string())?;
+            prepare_curseforge(cf_key, id, Some(f), status)?
+        }
+    };
+    update_instance(paths, instance, &prepared.plan, &prepared.archive, &prepared.origin, &mut |f, d| fetch_with(&prepared.client, f, d), status)
 }
 
 #[cfg(test)]
@@ -363,6 +515,18 @@ mod tests {
         let game = loaded[0].game_dir(&paths);
         assert!(game.join("mods/a.jar").exists() && game.join("config/a.toml").exists());
         assert!(!paths.base_dir().join("fuera.txt").exists() && !game.join("../fuera.txt").exists());
+        // Actualizar: lo que el pack nuevo ya no trae se aparta; lo del usuario y su configuración quedan.
+        let mut instance = loaded[0].clone();
+        assert!(can_update(&paths, &instance));
+        std::fs::write(game.join("mods/mio.jar"), b"mio").unwrap();
+        std::fs::write(game.join("config/a.toml"), b"cambiado").unwrap();
+        let newer = PackPlan { files: vec![PackFile { path: "mods/b.jar".into(), urls: vec!["https://x/b.jar".into()], sha1: None, size: 0, curseforge: Some((3, 4)) }], mc_version: "1.21.1".into(), ..plan.clone() };
+        let new_origin = PackOrigin { version_id: "9".into(), ..origin.clone() };
+        update_instance(&paths, &mut instance, &newer, &archive, &new_origin, &mut |_, dest| std::fs::write(dest, b"b").map_err(|e| e.to_string()), &mut |_| {}).unwrap();
+        assert!(game.join("mods/b.jar").exists() && game.join("mods/mio.jar").exists() && !game.join("mods/a.jar").exists());
+        assert!(instance.instance_dir(&paths).join("modpack-update-trash/mods/a.jar").exists());
+        assert_eq!(std::fs::read(game.join("config/a.toml")).unwrap(), b"cambiado");
+        assert_eq!((instance.mc_version.as_str(), instance.modpack_version_id.as_str()), ("1.21.1", "9"));
         // Si falla una descarga, no queda una instancia a medias.
         let err = build_instance(&paths, "Otro", &plan, &archive, &origin, (4096, "Steve"), &mut |_, _| Err("sin red".into()), &mut |_| {}).unwrap_err();
         assert_eq!(err, "sin red");
