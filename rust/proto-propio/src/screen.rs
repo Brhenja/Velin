@@ -177,6 +177,11 @@ pub struct MainScreen {
     last_click: Option<(u64, usize)>,
     menu: Option<ContextMenu>,
     menu_labels: Vec<String>,
+    /// Los dos textos del menú del botón "+" (estilo nuevo): nueva instancia e importar.
+    add_labels: [String; 2],
+    /// El menú abierto es el del botón "+" (y no el de una instancia).
+    add_menu: bool,
+    new_style: bool,
 }
 
 fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
@@ -271,6 +276,9 @@ impl MainScreen {
             last_click: None,
             menu: None,
             menu_labels: MENU.iter().map(|(_, label)| label.to_string()).collect(),
+            add_labels: [texts.new_instance.clone(), texts.import.clone()],
+            add_menu: false,
+            new_style,
         };
         screen.apply_enabled();
         screen
@@ -320,6 +328,7 @@ impl MainScreen {
 
     /// Abre el menú de la instancia elegida en ese punto (con el clic derecho o con el botón del engranaje).
     fn open_menu(&mut self, x: f32, y: f32) {
+        self.add_menu = false;
         let busy = self.busy;
         let items = MENU
             .iter()
@@ -340,6 +349,13 @@ impl MainScreen {
     }
 
     fn choose_menu_item(&mut self, index: Option<usize>) -> Vec<MainEvent> {
+        if self.add_menu {
+            let Some(action) = index.and_then(|i| [Action::Add, Action::Import].get(i).copied()) else {
+                return Vec::new();
+            };
+            self.close_menu();
+            return vec![MainEvent::Action(action)];
+        }
         let Some(action) = index.and_then(|i| MENU.get(i)).and_then(|(entry, _)| *entry).map(|(a, _)| a) else {
             return Vec::new();
         };
@@ -540,6 +556,17 @@ impl MainScreen {
                             self.open_menu(b.x, b.bottom());
                         }
                     }
+                    // En el estilo nuevo, "+" pregunta: instancia nueva o importar (en el clásico hay un botón para cada cosa).
+                    Some(Action::Add) if self.new_style => {
+                        if let Some(b) = self.form.button_mut(&id).map(|b| b.rect) {
+                            self.close_menu();
+                            let items = self.add_labels.iter().map(|label| MenuItem { label: label.clone(), enabled: true }).collect();
+                            let menu = ContextMenu::new(items, b.x, b.bottom(), rect(0.0, 0.0, WINDOW_WIDTH, CONTENT_HEIGHT));
+                            self.form.mark(menu.rect.inset(-2.0));
+                            self.menu = Some(menu);
+                            self.add_menu = true;
+                        }
+                    }
                     Some(action) => out.push(MainEvent::Action(action)),
                     None => {}
                 },
@@ -734,6 +761,18 @@ mod tests {
     use velin_ui::MemoryClipboard;
 
     #[test]
+    fn el_boton_mas_pregunta_si_crear_o_importar() {
+        let mut env = env();
+        let mut s = screen(1);
+        let (x, y) = center_of(&s, Action::Add);
+        assert!(click(&mut s, &mut env, x, y, 5).is_empty());
+        let import = s.menu().expect("menú abierto").item_rect(1);
+        let mut ctx = TextCtx { text: &mut env.text, fonts: env.fonts, scale: 1.0, clipboard: &mut env.clip };
+        assert_eq!(s.mouse_down(&mut ctx, import.x + 10.0, import.y + 5.0, Modifiers::NONE, 900), vec![MainEvent::Action(Action::Import)]);
+        assert!(s.menu().is_none());
+    }
+
+    #[test]
     fn el_clic_derecho_abre_el_menu_y_elige_una_opcion() {
         let mut env = env();
         let mut s = screen(3);
@@ -819,8 +858,12 @@ mod tests {
         assert_eq!(click(&mut s, &mut env, x, y, 0), vec![MainEvent::Action(Action::Play)]);
         let (x, y) = center_of(&s, Action::Settings);
         assert_eq!(click(&mut s, &mut env, x, y, 10), vec![MainEvent::Action(Action::Settings)]);
+        // "+" abre un menú: la primera opción es "Nueva instancia".
         let (x, y) = center_of(&s, Action::Add);
-        assert_eq!(click(&mut s, &mut env, x, y, 20), vec![MainEvent::Action(Action::Add)]);
+        assert!(click(&mut s, &mut env, x, y, 20).is_empty());
+        let first = s.menu().expect("menú abierto").item_rect(0);
+        let mut ctx = TextCtx { text: &mut env.text, fonts: env.fonts, scale: 1.0, clipboard: &mut env.clip };
+        assert_eq!(s.mouse_down(&mut ctx, first.x + 10.0, first.y + 5.0, Modifiers::NONE, 900), vec![MainEvent::Action(Action::Add)]);
     }
 
     #[test]

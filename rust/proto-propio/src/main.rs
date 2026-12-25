@@ -229,6 +229,10 @@ enum UserEvent {
     MainStatus(String),
     /// Terminó de actualizar un modpack: la instancia y lo que hay que bajar a mano.
     ModpackUpdated(String, Result<Vec<String>, String>),
+    /// Se cerró el diálogo de elegir qué importar (`None` = se canceló).
+    ImportChosen(Option<String>),
+    /// Terminó de importar: la instancia nueva y lo que hay que bajar a mano.
+    Imported(Result<(String, Vec<String>), String>),
     /// Se cerró el diálogo de "Guardar como" de la exportación (nombre de la instancia y dónde; `None` = se canceló).
     ExportPath(String, Option<String>),
     /// Terminó de exportar: el aviso o el error.
@@ -1167,6 +1171,36 @@ impl App {
                 self.reload_instances(Some(name), None);
                 self.screen.set_status(text);
             }
+            UserEvent::ImportChosen(path) => {
+                self.choosing_sound = false;
+                let Some(path) = path else { return };
+                self.copying = true;
+                self.screen.set_status(self.loc.t("status_importing"));
+                let defaults = (self.app_settings.default_ram_mb, self.app_settings.default_username.clone());
+                let (paths, key, proxy) = (self.paths.clone(), self.app_settings.curse_forge_api_key.clone(), self.notifier());
+                std::thread::spawn(move || {
+                    let file = std::path::PathBuf::from(path);
+                    let result = modpack_installer::import_file(&paths, (defaults.0, &defaults.1), &key, &file, &mut |t| proxy.send(UserEvent::MainStatus(t.to_string())));
+                    proxy.send(UserEvent::Imported(result));
+                });
+            }
+            UserEvent::Imported(result) => {
+                self.copying = false;
+                match result {
+                    Ok((name, skipped)) => {
+                        let mut text = self.loc.t("import_done").replace("{0}", &name);
+                        if !skipped.is_empty() {
+                            text = format!("{text} Hay que bajar a mano desde CurseForge: {}.", skipped.iter().take(3).cloned().collect::<Vec<_>>().join(", "));
+                        }
+                        self.reload_instances(Some(name), None);
+                        self.screen.set_status(text);
+                    }
+                    Err(e) => {
+                        let text = format!("{} {e}", self.loc.t("error_operation"));
+                        self.screen.set_status(text);
+                    }
+                }
+            }
             UserEvent::ExportDone(result) => {
                 self.copying = false;
                 let text = match result {
@@ -1522,6 +1556,7 @@ impl App {
                 MainEvent::Menu(action) => self.on_menu(action),
                 MainEvent::Action(Action::Settings) => self.open_settings(),
                 MainEvent::Action(Action::Accounts) => self.open_accounts(),
+                MainEvent::Action(Action::Import) => self.ask_import_file(),
                 MainEvent::Action(Action::Content) => {
                     let already = self.pending.iter().any(|p| matches!(p, Pending::Content(..))) || self.children.iter().any(|c| matches!(c.kind, ChildKind::Mods(_) | ChildKind::Content(_)));
                     if already {
@@ -2716,6 +2751,18 @@ impl App {
             }
             Err(e) => self.screen.set_status(e),
         }
+    }
+
+    /// "Importar": elegir un .zip o un .mrpack con el diálogo de Windows (en otro hilo, para no frenar la ventana).
+    fn ask_import_file(&mut self) {
+        if self.choosing_sound || self.copying {
+            return;
+        }
+        self.choosing_sound = true;
+        let proxy = self.notifier();
+        std::thread::spawn(move || {
+            proxy.send(UserEvent::ImportChosen(pick_file(0, "Instancias y modpacks (*.zip;*.mrpack)\0*.zip;*.mrpack\0\0")));
+        });
     }
 
     /// Actualiza el modpack de una instancia a la versión elegida (antes, copia de los mundos si está activada).

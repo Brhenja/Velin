@@ -391,6 +391,13 @@ fn prepare_curseforge(cf_key: &str, project_id: i32, chosen: Option<crate::model
     status("Descargando el modpack...");
     CfCatalog::fetch(&cf, &url, &latest, &prepared.archive)?;
     let (mut plan, ids) = parse_cf_manifest(&read_zip_text(&prepared.archive, "manifest.json")?)?;
+    resolve_curseforge_files(&cf, &mut plan, ids, status)?;
+    prepared.plan = plan;
+    Ok(prepared)
+}
+
+/// Pregunta a CurseForge dónde está cada archivo del manifiesto y en qué carpeta va.
+fn resolve_curseforge_files(cf: &CurseForge, plan: &mut PackPlan, ids: Vec<(i32, i32)>, status: &mut dyn FnMut(&str)) -> Result<(), String> {
     status("Consultando los archivos del modpack...");
     let (mut by_file, mut class_of) = (std::collections::HashMap::new(), std::collections::HashMap::new());
     for chunk in ids.chunks(200) {
@@ -419,8 +426,7 @@ fn prepare_curseforge(cf_key: &str, project_id: i32, chosen: Option<crate::model
             curseforge: (folder == "mods").then_some((mod_id, file_id)),
         });
     }
-    prepared.plan = plan;
-    Ok(prepared)
+    Ok(())
 }
 
 fn parse_empty() -> PackPlan {
@@ -457,6 +463,75 @@ pub fn update_to(paths: &Paths, instance: &mut Instance, cf_key: &str, choice: c
     update_instance(paths, instance, &prepared.plan, &prepared.archive, &prepared.origin, &mut |f, d| fetch_with(&prepared.client, f, d), status)
 }
 
+/// Importa un archivo como instancia nueva: un `.mrpack` de Modrinth, un zip de modpack de CurseForge o una instancia exportada por
+/// Velin. Devuelve el nombre de la instancia y lo que haya que bajar a mano.
+pub fn import_file(paths: &Paths, defaults: (i32, &str), cf_key: &str, file: &Path, status: &mut dyn FnMut(&str)) -> Result<(String, Vec<String>), String> {
+    let stem = file.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+    let entries: Vec<String> = {
+        let zip = zip::ZipArchive::new(std::fs::File::open(file).map_err(|e| e.to_string())?).map_err(|_| "El archivo no es un .zip ni un .mrpack válido.".to_string())?;
+        zip.file_names().map(str::to_string).collect()
+    };
+    let has = |name: &str| entries.iter().any(|e| e == name);
+    let pack_name = |json: &str| serde_json::from_str::<Value>(json.trim_start_matches('\u{feff}')).ok().and_then(|v| v["name"].as_str().map(str::to_string)).filter(|n| !n.trim().is_empty());
+    let origin = PackOrigin::default();
+    if has("modrinth.index.json") {
+        let json = read_zip_text(file, "modrinth.index.json")?;
+        let plan = parse_mrpack_index(&json)?;
+        let client = HttpClient::default();
+        let name = pack_name(&json).unwrap_or(stem);
+        build_instance(paths, &name, &plan, file, &origin, defaults, &mut |f, d| fetch_with(&client, f, d), status)
+    } else if has("instance.json") {
+        import_exported(paths, file, status).map(|name| (name, Vec::new()))
+    } else if has("manifest.json") {
+        let json = read_zip_text(file, "manifest.json")?;
+        let (mut plan, ids) = parse_cf_manifest(&json)?;
+        let cf = CurseForge::new(cf_key)?;
+        resolve_curseforge_files(&cf, &mut plan, ids, status)?;
+        let name = pack_name(&json).unwrap_or(stem);
+        build_instance(paths, &name, &plan, file, &origin, defaults, &mut |f, d| fetch_with(&cf.client, f, d), status)
+    } else {
+        Err("Ese archivo no es un modpack ni una instancia exportada por Velin.".to_string())
+    }
+}
+
+/// Una instancia exportada: se copia entera a una carpeta nueva (con otro nombre si ya hay una igual).
+fn import_exported(paths: &Paths, file: &Path, status: &mut dyn FnMut(&str)) -> Result<String, String> {
+    let text = read_zip_text(file, "instance.json")?;
+    let mut instance: Instance = serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(|e| format!("La instancia exportada está dañada: {e}"))?;
+    let wanted = sanitize_name(&instance.name);
+    instance.name = unique_name(paths, if wanted.trim().is_empty() { "Importada" } else { wanted.trim() });
+    // Un Java elegido en otra PC probablemente no exista acá.
+    if !instance.java_path.is_empty() && !Path::new(&instance.java_path).is_file() {
+        instance.java_path.clear();
+    }
+    status("Copiando la instancia...");
+    let dir = instance.instance_dir(paths);
+    let result = (|| {
+        let mut zip = zip::ZipArchive::new(std::fs::File::open(file).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+        for i in 0..zip.len() {
+            let mut entry = zip.by_index(i).map_err(|e| e.to_string())?;
+            let relative = entry.enclosed_name().ok_or_else(|| format!("El archivo trae una ruta no válida: {}", entry.name()))?;
+            let dest = dir.join(relative);
+            if entry.is_dir() {
+                std::fs::create_dir_all(&dest).map_err(|e| e.to_string())?;
+                continue;
+            }
+            if let Some(parent) = dest.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+            std::io::copy(&mut entry, &mut std::fs::File::create(&dest).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+        }
+        instance.save(paths).map_err(|e| format!("No se pudo guardar la instancia: {e}"))
+    })();
+    match result {
+        Ok(()) => Ok(instance.name),
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&dir);
+            Err(e)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -482,6 +557,42 @@ mod tests {
         assert_eq!(plan.files[0].urls, vec!["https://cdn/a.jar"]);
         let (cf, ids) = parse_cf_manifest(r#"{"minecraft":{"version":"1.20.1","modLoaders":[{"id":"forge-47.2.0","primary":true}]},"overrides":"overrides","files":[{"projectID":1,"fileID":2,"required":true},{"projectID":3,"fileID":4,"required":false}]}"#).unwrap();
         assert_eq!((cf.loader, cf.loader_version.as_deref(), ids), (ModLoader::Forge, Some("47.2.0"), vec![(1, 2)]));
+    }
+
+    #[test]
+    fn importa_una_instancia_exportada_y_un_mrpack() {
+        let paths = Paths::new(temp_dir("importar"));
+        let original = Instance { name: "Mi mundo".into(), mc_version: "1.21".into(), java_path: "Z:/no/existe/javaw.exe".into(), ..Instance::default() };
+        original.ensure_folders(&paths).unwrap();
+        original.save(&paths).unwrap();
+        std::fs::write(original.game_dir(&paths).join("options.txt"), b"x").unwrap();
+        let exported = paths.base_dir().join("exportada.zip");
+        crate::services::instances::export_zip(&paths, &original, &exported).unwrap();
+        // Como ya hay una con ese nombre, entra con otro.
+        let (name, _) = import_file(&paths, (4096, "Steve"), "", &exported, &mut |_| {}).unwrap();
+        assert_ne!(name, "Mi mundo");
+        let copy = crate::services::instances::load_all(&paths).into_iter().find(|i| i.name == name).unwrap();
+        assert!(copy.game_dir(&paths).join("options.txt").is_file());
+        assert_eq!((copy.mc_version.as_str(), copy.java_path.as_str()), ("1.21", ""));
+
+        let pack = paths.base_dir().join("cosa.mrpack");
+        {
+            let mut zip = zip::ZipWriter::new(std::fs::File::create(&pack).unwrap());
+            let options = zip::write::SimpleFileOptions::default();
+            zip.start_file("modrinth.index.json", options).unwrap();
+            zip.write_all(br#"{"name":"Pack lindo","dependencies":{"minecraft":"1.20.1","fabric-loader":"0.15.7"},"files":[]}"#).unwrap();
+            zip.start_file("overrides/config/b.toml", options).unwrap();
+            zip.write_all(b"y=2").unwrap();
+            zip.finish().unwrap();
+        }
+        let (name, _) = import_file(&paths, (4096, "Steve"), "", &pack, &mut |_| {}).unwrap();
+        assert_eq!(name, "Pack lindo");
+        let loaded = crate::services::instances::load_all(&paths).into_iter().find(|i| i.name == name).unwrap();
+        assert!(loaded.game_dir(&paths).join("config/b.toml").is_file() && !can_update(&paths, &loaded));
+
+        let junk = paths.base_dir().join("basura.zip");
+        std::fs::write(&junk, b"no es un zip").unwrap();
+        assert!(import_file(&paths, (4096, "Steve"), "", &junk, &mut |_| {}).is_err());
     }
 
     #[test]
