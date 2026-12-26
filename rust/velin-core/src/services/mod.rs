@@ -28,6 +28,7 @@ pub mod modrinth_api;
 pub mod backups;
 pub mod content_installer;
 pub mod content_text;
+pub mod launcher_import;
 pub mod mod_browser;
 pub mod modpack_installer;
 pub mod mod_installer;

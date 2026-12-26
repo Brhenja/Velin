@@ -40,7 +40,7 @@ pub fn delete(paths: &Paths, instance: &Instance) -> Result<(), String> {
 }
 
 /// Copia una carpeta entera (con subcarpetas). Los vínculos simbólicos se saltean.
-fn copy_dir_all(from: &Path, to: &Path) -> std::io::Result<()> {
+pub(crate) fn copy_dir_all(from: &Path, to: &Path) -> std::io::Result<()> {
     fs::create_dir_all(to)?;
     for entry in fs::read_dir(from)? {
         let entry = entry?;

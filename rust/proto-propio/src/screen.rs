@@ -38,6 +38,8 @@ pub enum Action {
     Cancel,
     /// Solo en el estilo Legacy: "Importar".
     Import,
+    /// Importar desde otro launcher (solo está en los menús).
+    ImportLauncher,
     /// Solo en el estilo Legacy: "Revisar actualizaciones".
     CheckUpdates,
     /// Solo en el estilo Legacy: "Información".
@@ -177,10 +179,12 @@ pub struct MainScreen {
     last_click: Option<(u64, usize)>,
     menu: Option<ContextMenu>,
     menu_labels: Vec<String>,
-    /// Los dos textos del menú del botón "+" (estilo nuevo): nueva instancia e importar.
-    add_labels: [String; 2],
+    /// Los textos del menú de "+" (estilo nuevo): nueva instancia, importar un archivo e importar desde otro launcher.
+    add_labels: [String; 3],
     /// El menú abierto es el del botón "+" (y no el de una instancia).
     add_menu: bool,
+    /// El menú abierto es el de "Importar..." (sin "Nueva instancia").
+    import_only: bool,
     new_style: bool,
 }
 
@@ -276,8 +280,9 @@ impl MainScreen {
             last_click: None,
             menu: None,
             menu_labels: MENU.iter().map(|(_, label)| label.to_string()).collect(),
-            add_labels: [texts.new_instance.clone(), texts.import.clone()],
+            add_labels: [texts.new_instance.clone(), texts.import.clone(), "Importar desde otro launcher...".to_string()],
             add_menu: false,
+            import_only: false,
             new_style,
         };
         screen.apply_enabled();
@@ -289,6 +294,24 @@ impl MainScreen {
     }
 
     // ───────── Menú del clic derecho ─────────
+
+    /// Los textos de las dos opciones de importar en el idioma elegido.
+    pub fn set_import_labels(&mut self, file: String, launcher: String) {
+        self.add_labels[1] = file;
+        self.add_labels[2] = launcher;
+    }
+
+    /// El menú que cuelga de un botón: en "+" las tres opciones; en "Importar..." (estilo clásico) solo las de importar.
+    fn open_add_menu(&mut self, anchor: Rect, from_import: bool) {
+        self.close_menu();
+        let labels = &self.add_labels[usize::from(from_import)..];
+        let items = labels.iter().map(|label| MenuItem { label: label.clone(), enabled: true }).collect();
+        let menu = ContextMenu::new(items, anchor.x, anchor.bottom(), rect(0.0, 0.0, WINDOW_WIDTH, CONTENT_HEIGHT));
+        self.form.mark(menu.rect.inset(-2.0));
+        self.menu = Some(menu);
+        self.add_menu = true;
+        self.import_only = from_import;
+    }
 
     /// Los textos del menú en el idioma elegido, en el mismo orden que `MENU` (vacío en los separadores).
     pub fn set_menu_labels(&mut self, labels: Vec<String>) {
@@ -350,7 +373,8 @@ impl MainScreen {
 
     fn choose_menu_item(&mut self, index: Option<usize>) -> Vec<MainEvent> {
         if self.add_menu {
-            let Some(action) = index.and_then(|i| [Action::Add, Action::Import].get(i).copied()) else {
+            let skip = usize::from(self.import_only);
+            let Some(action) = index.and_then(|i| [Action::Add, Action::Import, Action::ImportLauncher].get(i + skip).copied()) else {
                 return Vec::new();
             };
             self.close_menu();
@@ -558,13 +582,13 @@ impl MainScreen {
                     }
                     // En el estilo nuevo, "+" pregunta: instancia nueva o importar (en el clásico hay un botón para cada cosa).
                     Some(Action::Add) if self.new_style => {
-                        if let Some(b) = self.form.button_mut(&id).map(|b| b.rect) {
-                            self.close_menu();
-                            let items = self.add_labels.iter().map(|label| MenuItem { label: label.clone(), enabled: true }).collect();
-                            let menu = ContextMenu::new(items, b.x, b.bottom(), rect(0.0, 0.0, WINDOW_WIDTH, CONTENT_HEIGHT));
-                            self.form.mark(menu.rect.inset(-2.0));
-                            self.menu = Some(menu);
-                            self.add_menu = true;
+                        if let Some(anchor) = self.form.button_mut(&id).map(|b| b.rect) {
+                            self.open_add_menu(anchor, false);
+                        }
+                    }
+                    Some(Action::Import) => {
+                        if let Some(anchor) = self.form.button_mut(&id).map(|b| b.rect) {
+                            self.open_add_menu(anchor, true);
                         }
                     }
                     Some(action) => out.push(MainEvent::Action(action)),
@@ -945,7 +969,11 @@ mod tests {
         assert_eq!(click(&mut s, &mut env, 400.0, 52.0 + TOP + 16.0, 0), vec![MainEvent::Action(Action::Play)]);
         // Donde el estilo nuevo tiene Jugar (330, 12), el legacy tiene "Nueva instancia".
         assert_eq!(click(&mut s, &mut env, 400.0, 12.0 + TOP + 16.0, 10), vec![MainEvent::Action(Action::Add)]);
-        assert_eq!(click(&mut s, &mut env, 560.0, 12.0 + TOP + 16.0, 20), vec![MainEvent::Action(Action::Import)]);
+        // "Importar..." abre un menú: archivo u otro launcher.
+        assert!(click(&mut s, &mut env, 560.0, 12.0 + TOP + 16.0, 20).is_empty());
+        let second = s.menu().expect("menú abierto").item_rect(1);
+        let mut ctx = TextCtx { text: &mut env.text, fonts: env.fonts, scale: 1.0, clipboard: &mut env.clip };
+        assert_eq!(s.mouse_down(&mut ctx, second.x + 10.0, second.y + 5.0, Modifiers::NONE, 900), vec![MainEvent::Action(Action::ImportLauncher)]);
         assert_eq!(click(&mut s, &mut env, 400.0, 132.0 + TOP + 16.0, 30), vec![MainEvent::Action(Action::CheckUpdates)]);
         assert_eq!(click(&mut s, &mut env, 400.0, 172.0 + TOP + 16.0, 40), vec![MainEvent::Action(Action::Remove)]);
         assert_eq!(click(&mut s, &mut env, 380.0, 252.0 + TOP + 16.0, 50), vec![MainEvent::Action(Action::Info)]);

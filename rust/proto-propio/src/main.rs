@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use proto_propio::screen::{Action, MainEvent, MainScreen, MenuAction, Texts, MENU, WINDOW_HEIGHT, WINDOW_WIDTH};
 use proto_propio::accounts_screen::{AccountsEvent, AccountsScreen, ACCOUNTS_SIZE};
+use proto_propio::launcher_import_screen::{LauncherImportEvent, LauncherImportScreen, LAUNCHER_IMPORT_SIZE};
 use proto_propio::launch_options_screen::{LaunchOptionsEvent, LaunchOptionsScreen, LAUNCH_SIZE};
 use proto_propio::mods_screen::{ModsEvent, ModsScreen, MODS_SIZE};
 use proto_propio::backups_screen::{BackupsEvent, BackupsScreen, BACKUPS_SIZE};
@@ -17,6 +18,7 @@ use proto_propio::details_screen::{DetailsEvent, DetailsScreen, ImageSlot, DETAI
 use proto_propio::version_screen::{VersionEvent, VersionScreen, VERSIONS_SIZE};
 use velin_core::services::mod_browser::{self, SearchPage, SearchRequest, VersionChoice};
 use velin_core::services::mod_installer::{self, CurseForge, Modrinth, UpdateInfo};
+use velin_core::services::launcher_import::{self, ImportCandidate};
 use velin_core::services::{backups, content_installer, modpack_installer, shortcut};
 use velin_core::services::project_details::{self, ProjectDetails};
 use velin_core::services::mods;
@@ -229,6 +231,12 @@ enum UserEvent {
     MainStatus(String),
     /// Terminó de actualizar un modpack: la instancia y lo que hay que bajar a mano.
     ModpackUpdated(String, Result<Vec<String>, String>),
+    /// Lo que se encontró en los otros launchers.
+    LauncherFound(Vec<ImportCandidate>),
+    /// La carpeta elegida para buscar (`None` = se canceló).
+    LauncherFolder(Option<String>),
+    /// Terminó de importar desde otro launcher: las instancias nuevas y los errores.
+    LauncherImported(Vec<String>, Vec<String>),
     /// Se cerró el diálogo de elegir qué importar (`None` = se canceló).
     ImportChosen(Option<String>),
     /// Terminó de importar: la instancia nueva y lo que hay que bajar a mano.
@@ -429,6 +437,27 @@ struct ModsCtx {
 impl ModsCtx {
     fn rows(&self) -> Vec<velin_core::services::mods::InstalledRow> {
         mods::installed_rows(&self.dir, &mod_installer::load_index(&self.paths, &self.instance))
+    }
+}
+
+/// El diálogo de Windows para elegir una carpeta (con PowerShell, que ya viene con el sistema). `None` si se canceló.
+fn pick_folder() -> Option<String> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let script = "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.FolderBrowserDialog; \
+                      if ($d.ShowDialog() -eq 'OK') { [Console]::OutputEncoding = [Text.Encoding]::UTF8; Write-Output $d.SelectedPath }";
+        let output = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-STA", "-Command", script])
+            // Sin ventana de consola.
+            .creation_flags(0x0800_0000)
+            .output()
+            .ok()?;
+        Some(String::from_utf8_lossy(&output.stdout).trim().to_string()).filter(|p| !p.is_empty())
+    }
+    #[cfg(not(windows))]
+    {
+        None
     }
 }
 
@@ -671,6 +700,7 @@ child_screens! {
     Details(DetailsScreen, DetailsEvent, |_s| DETAILS_SIZE),
     LaunchOptions(LaunchOptionsScreen, LaunchOptionsEvent, |_s| LAUNCH_SIZE),
     Backups(BackupsScreen, BackupsEvent, |_s| BACKUPS_SIZE),
+    LauncherImport(LauncherImportScreen, LauncherImportEvent, |_s| LAUNCHER_IMPORT_SIZE),
     Dialog(DialogScreen, DialogEvent, |s| s.size()),
 }
 
@@ -684,6 +714,8 @@ struct Child {
 enum Pending {
     Settings,
     Accounts,
+    /// Importar desde otro launcher.
+    LauncherImport,
     /// Las copias de seguridad de la instancia con ese nombre.
     Backups(String),
     /// Las opciones de lanzamiento de la instancia con ese nombre.
@@ -886,6 +918,7 @@ impl App {
             0,
             font_choices::is_new_style(Some(settings.ui_style.as_str())),
         );
+        screen.set_import_labels(loc.t("imp_menu_file"), loc.t("imp_menu_launcher"));
         screen.set_menu_labels(MENU.iter().map(|(entry, _)| entry.map(|(_, key)| loc.t(key)).unwrap_or_default()).collect());
         screen
     }
@@ -1169,6 +1202,29 @@ impl App {
                     Err(e) => e,
                 };
                 self.reload_instances(Some(name), None);
+                self.screen.set_status(text);
+            }
+            UserEvent::LauncherFound(found) => {
+                if let Some(s) = self.launcher_import_window() {
+                    s.add_candidates(found);
+                }
+            }
+            UserEvent::LauncherFolder(folder) => {
+                self.choosing_sound = false;
+                if let Some(folder) = folder {
+                    let proxy = self.notifier();
+                    std::thread::spawn(move || proxy.send(UserEvent::LauncherFound(launcher_import::scan_folder(std::path::Path::new(&folder)))));
+                }
+            }
+            UserEvent::LauncherImported(done, errors) => {
+                self.copying = false;
+                let mut text = if done.is_empty() { String::new() } else { self.loc.t("import_done").replace("{0}", &done.join(", ")) };
+                if let Some(first) = errors.first() {
+                    text = format!("{text} {first}").trim().to_string();
+                }
+                if let Some(last) = done.last() {
+                    self.reload_instances(Some(last.clone()), None);
+                }
                 self.screen.set_status(text);
             }
             UserEvent::ImportChosen(path) => {
@@ -1557,6 +1613,12 @@ impl App {
                 MainEvent::Action(Action::Settings) => self.open_settings(),
                 MainEvent::Action(Action::Accounts) => self.open_accounts(),
                 MainEvent::Action(Action::Import) => self.ask_import_file(),
+                MainEvent::Action(Action::ImportLauncher) => {
+                    let open = self.pending.iter().any(|p| matches!(p, Pending::LauncherImport)) || self.children.iter().any(|c| matches!(c.kind, ChildKind::LauncherImport(_)));
+                    if !open {
+                        self.pending.push(Pending::LauncherImport);
+                    }
+                }
                 MainEvent::Action(Action::Content) => {
                     let already = self.pending.iter().any(|p| matches!(p, Pending::Content(..))) || self.children.iter().any(|c| matches!(c.kind, ChildKind::Mods(_) | ChildKind::Content(_)));
                     if already {
@@ -1895,6 +1957,14 @@ impl App {
                 Pending::Content(kind, world) => {
                     let Some(built) = self.build_content_child(kind, world.as_deref()) else { continue };
                     built
+                }
+                Pending::LauncherImport => {
+                    let mut screen = LauncherImportScreen::new(self.ui_theme.clone(), &self.loc);
+                    screen.set_message("Buscando instancias...");
+                    // Recorrer las carpetas puede tardar: va en otro hilo.
+                    let proxy = self.notifier();
+                    std::thread::spawn(move || proxy.send(UserEvent::LauncherFound(launcher_import::detect_all())));
+                    (ChildKind::LauncherImport(screen), self.loc.t("imp_title"))
                 }
                 Pending::Backups(name) => {
                     let Some(instance) = self.all_instances.iter().find(|i| i.name == name).cloned() else { continue };
@@ -2753,6 +2823,32 @@ impl App {
         }
     }
 
+    fn launcher_import_window(&mut self) -> Option<&mut LauncherImportScreen> {
+        self.children.iter_mut().find_map(|c| if let ChildKind::LauncherImport(s) = &mut c.kind { Some(s) } else { None })
+    }
+
+    /// Copia las instancias elegidas de otros launchers (los originales no se tocan).
+    fn import_from_launcher(&mut self, chosen: Vec<ImportCandidate>, options: launcher_import::ImportOptions) {
+        if self.copying {
+            self.screen.set_status("Esperá a que termine la copia anterior.");
+            return;
+        }
+        self.copying = true;
+        let defaults = (self.app_settings.default_ram_mb, self.app_settings.default_username.clone());
+        let (paths, proxy) = (self.paths.clone(), self.notifier());
+        std::thread::spawn(move || {
+            let (mut done, mut errors) = (Vec::new(), Vec::new());
+            for candidate in &chosen {
+                proxy.send(UserEvent::MainStatus(format!("Copiando archivos de {}...", candidate.name)));
+                match launcher_import::import(&paths, candidate, options, (defaults.0, &defaults.1)) {
+                    Ok(name) => done.push(name),
+                    Err(e) => errors.push(e),
+                }
+            }
+            proxy.send(UserEvent::LauncherImported(done, errors));
+        });
+    }
+
     /// "Importar": elegir un .zip o un .mrpack con el diálogo de Windows (en otro hilo, para no frenar la ventana).
     fn ask_import_file(&mut self) {
         if self.choosing_sound || self.copying {
@@ -3034,6 +3130,22 @@ impl App {
                 ChildEvent::Content(e) => self.handle_content_event(id, e),
                 ChildEvent::LaunchOptions(e) => self.handle_launch_options_event(id, e),
                 ChildEvent::Backups(e) => self.handle_backups_event(id, e),
+                ChildEvent::LauncherImport(e) => match e {
+                    LauncherImportEvent::DragWindow => self.drag_child(id),
+                    LauncherImportEvent::Minimize => self.minimize_all(),
+                    LauncherImportEvent::Close => self.close_child(id),
+                    LauncherImportEvent::Browse => {
+                        if !self.choosing_sound {
+                            self.choosing_sound = true;
+                            let proxy = self.notifier();
+                            std::thread::spawn(move || proxy.send(UserEvent::LauncherFolder(pick_folder())));
+                        }
+                    }
+                    LauncherImportEvent::Import(chosen, options) => {
+                        self.close_child(id);
+                        self.import_from_launcher(chosen, options);
+                    }
+                },
                 ChildEvent::Details(e) => match e {
                     DetailsEvent::LoadImage(slot, urls) => self.spawn_image(slot, urls),
                     DetailsEvent::DragWindow => self.drag_child(id),
