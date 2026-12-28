@@ -10,6 +10,8 @@ use std::time::{Duration, Instant};
 use proto_propio::screen::{Action, MainEvent, MainScreen, MenuAction, Texts, MENU, WINDOW_HEIGHT, WINDOW_WIDTH};
 use proto_propio::accounts_screen::{AccountsEvent, AccountsScreen, ACCOUNTS_SIZE};
 use proto_propio::launcher_import_screen::{LauncherImportEvent, LauncherImportScreen, LAUNCHER_IMPORT_SIZE};
+use proto_propio::info_screen::{InfoEvent, InfoScreen, INFO_SIZE};
+use proto_propio::vault_screen::{VaultEvent, VaultScreen, VAULT_SIZE};
 use proto_propio::launch_options_screen::{LaunchOptionsEvent, LaunchOptionsScreen, LAUNCH_SIZE};
 use proto_propio::mods_screen::{ModsEvent, ModsScreen, MODS_SIZE};
 use proto_propio::backups_screen::{BackupsEvent, BackupsScreen, BACKUPS_SIZE};
@@ -19,7 +21,7 @@ use proto_propio::version_screen::{VersionEvent, VersionScreen, VERSIONS_SIZE};
 use velin_core::services::mod_browser::{self, SearchPage, SearchRequest, VersionChoice};
 use velin_core::services::mod_installer::{self, CurseForge, Modrinth, UpdateInfo};
 use velin_core::services::launcher_import::{self, ImportCandidate};
-use velin_core::services::{backups, content_installer, modpack_installer, shortcut};
+use velin_core::services::{backups, content_installer, modpack_installer, shortcut, vault};
 use velin_core::services::project_details::{self, ProjectDetails};
 use velin_core::services::mods;
 use proto_propio::dialogs::{DialogEvent, DialogScreen};
@@ -237,6 +239,12 @@ enum UserEvent {
     LauncherFolder(Option<String>),
     /// Terminó de importar desde otro launcher: las instancias nuevas y los errores.
     LauncherImported(Vec<String>, Vec<String>),
+    /// Se cerró el diálogo de agregar un archivo al Vault.
+    VaultAdd(Option<String>),
+    /// El tamaño en disco de la instancia de la ventana de información.
+    InfoSize(String),
+    /// Terminó la copia pedida desde la ventana de información.
+    InfoBackup(String),
     /// Se cerró el diálogo de elegir qué importar (`None` = se canceló).
     ImportChosen(Option<String>),
     /// Terminó de importar: la instancia nueva y lo que hay que bajar a mano.
@@ -700,6 +708,8 @@ child_screens! {
     Details(DetailsScreen, DetailsEvent, |_s| DETAILS_SIZE),
     LaunchOptions(LaunchOptionsScreen, LaunchOptionsEvent, |_s| LAUNCH_SIZE),
     Backups(BackupsScreen, BackupsEvent, |_s| BACKUPS_SIZE),
+    Vault(VaultScreen, VaultEvent, |_s| VAULT_SIZE),
+    Info(InfoScreen, InfoEvent, |_s| INFO_SIZE),
     LauncherImport(LauncherImportScreen, LauncherImportEvent, |_s| LAUNCHER_IMPORT_SIZE),
     Dialog(DialogScreen, DialogEvent, |s| s.size()),
 }
@@ -716,6 +726,9 @@ enum Pending {
     Accounts,
     /// Importar desde otro launcher.
     LauncherImport,
+    Vault,
+    /// La información de la instancia con ese nombre.
+    Info(String),
     /// Las copias de seguridad de la instancia con ese nombre.
     Backups(String),
     /// Las opciones de lanzamiento de la instancia con ese nombre.
@@ -1227,6 +1240,22 @@ impl App {
                 }
                 self.screen.set_status(text);
             }
+            UserEvent::VaultAdd(path) => {
+                self.choosing_sound = false;
+                if let Some(path) = path {
+                    self.vault_change(|dir| vault::add(dir, std::path::Path::new(&path)).map(|_| ()));
+                }
+            }
+            UserEvent::InfoSize(size) => {
+                if let Some(s) = self.info_window() {
+                    s.set_size(&size, true);
+                }
+            }
+            UserEvent::InfoBackup(text) => {
+                if let Some(s) = self.info_window() {
+                    s.set_message(&text);
+                }
+            }
             UserEvent::ImportChosen(path) => {
                 self.choosing_sound = false;
                 let Some(path) = path else { return };
@@ -1613,6 +1642,16 @@ impl App {
                 MainEvent::Action(Action::Settings) => self.open_settings(),
                 MainEvent::Action(Action::Accounts) => self.open_accounts(),
                 MainEvent::Action(Action::Import) => self.ask_import_file(),
+                MainEvent::Action(Action::Vault) => {
+                    if self.app_settings.use_windows_file_manager {
+                        let dir = self.paths.vault_dir();
+                        let _ = std::fs::create_dir_all(&dir);
+                        open_folder(&dir);
+                    } else if !self.pending.iter().any(|p| matches!(p, Pending::Vault)) && !self.children.iter().any(|c| matches!(c.kind, ChildKind::Vault(_))) {
+                        self.pending.push(Pending::Vault);
+                    }
+                }
+                MainEvent::Action(Action::Info) => self.open_info(),
                 MainEvent::Action(Action::ImportLauncher) => {
                     let open = self.pending.iter().any(|p| matches!(p, Pending::LauncherImport)) || self.children.iter().any(|c| matches!(c.kind, ChildKind::LauncherImport(_)));
                     if !open {
@@ -1780,6 +1819,7 @@ impl App {
                 }
             }
             MenuAction::ChangeVersion => self.open_change_version(&instance),
+            MenuAction::Information => self.open_info(),
             MenuAction::UpdateModpack => {
                 if !modpack_installer::can_update(&self.paths, &instance) {
                     let text = self.loc.t("mpu_not_available");
@@ -1965,6 +2005,23 @@ impl App {
                     let proxy = self.notifier();
                     std::thread::spawn(move || proxy.send(UserEvent::LauncherFound(launcher_import::detect_all())));
                     (ChildKind::LauncherImport(screen), self.loc.t("imp_title"))
+                }
+                Pending::Vault => {
+                    let mut screen = VaultScreen::new(self.ui_theme.clone(), &self.loc);
+                    let root = self.paths.vault_dir();
+                    let _ = std::fs::create_dir_all(&root);
+                    screen.set_entries(vault::list(&root));
+                    (ChildKind::Vault(screen), self.loc.t("vault_title"))
+                }
+                Pending::Info(name) => {
+                    let Some(instance) = self.all_instances.iter().find(|i| i.name == name).cloned() else { continue };
+                    let folder = instance.instance_dir(&self.paths);
+                    let recommended = velin_core::services::system_info::memory().map_or(0, velin_core::services::system_info::recommended_max_ram_mb);
+                    let screen = InfoScreen::new(self.ui_theme.clone(), &self.loc, &instance, &folder.display().to_string(), recommended);
+                    // Sumar el tamaño de todos los archivos puede tardar: va en otro hilo.
+                    let proxy = self.notifier();
+                    std::thread::spawn(move || proxy.send(UserEvent::InfoSize(vault::format_size(vault::dir_size(&folder)))));
+                    (ChildKind::Info(screen), self.loc.t("info_title").replace("{0}", &name))
                 }
                 Pending::Backups(name) => {
                     let Some(instance) = self.all_instances.iter().find(|i| i.name == name).cloned() else { continue };
@@ -2823,6 +2880,120 @@ impl App {
         }
     }
 
+    fn open_info(&mut self) {
+        let Some(name) = self.selected_instance().map(|i| i.name.clone()) else { return };
+        if !self.pending.iter().any(|p| matches!(p, Pending::Info(_))) && !self.children.iter().any(|c| matches!(c.kind, ChildKind::Info(_))) {
+            self.pending.push(Pending::Info(name));
+        }
+    }
+
+    fn info_window(&mut self) -> Option<&mut InfoScreen> {
+        self.children.iter_mut().find_map(|c| if let ChildKind::Info(s) = &mut c.kind { Some(s) } else { None })
+    }
+
+    fn handle_info_event(&mut self, id: WindowId, event: InfoEvent) {
+        match event {
+            InfoEvent::DragWindow => self.drag_child(id),
+            InfoEvent::Minimize => self.minimize_all(),
+            InfoEvent::Close => self.close_child(id),
+            InfoEvent::Save { instance, ram_mb, username } => {
+                let Some(mut item) = self.all_instances.iter().find(|i| i.name == instance).cloned() else { return };
+                item.ram_mb = ram_mb;
+                item.username = username;
+                match item.save(&self.paths) {
+                    Ok(()) => {
+                        self.close_child(id);
+                        self.reload_instances(Some(instance), None);
+                    }
+                    Err(e) => {
+                        if let Some(s) = self.info_window() {
+                            s.set_message(&format!("No se pudo guardar: {e}"));
+                        }
+                    }
+                }
+            }
+            InfoEvent::LaunchOptions(name) => self.pending.push(Pending::LaunchOptions(name)),
+            InfoEvent::Backups(name) => self.pending.push(Pending::Backups(name)),
+            InfoEvent::BackupNow(name) => {
+                let Some(instance) = self.all_instances.iter().find(|i| i.name == name).cloned() else { return };
+                if let Some(s) = self.info_window() {
+                    s.set_message("Haciendo copia de seguridad de los mundos...");
+                }
+                let (paths, proxy) = (self.paths.clone(), self.notifier());
+                let (done, none, failed) = (self.loc.t("backup_done"), self.loc.t("backup_no_worlds"), self.loc.t("error_operation"));
+                std::thread::spawn(move || {
+                    let text = match backups::backup_worlds(&paths, &instance, "manual") {
+                        Ok(Some(file)) => done.replace("{0}", &file.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()),
+                        Ok(None) => none,
+                        Err(e) => format!("{failed} {e}"),
+                    };
+                    proxy.send(UserEvent::InfoBackup(text.replace('\n', " ")));
+                });
+            }
+        }
+    }
+
+    /// Dónde está parada la ventana del Vault.
+    fn vault_dir(&self) -> Option<std::path::PathBuf> {
+        let folder = self.children.iter().find_map(|c| if let ChildKind::Vault(s) = &c.kind { Some(&s.folder) } else { None })?;
+        Some(folder.iter().fold(self.paths.vault_dir(), |dir, part| dir.join(part)))
+    }
+
+    /// Hace un cambio en la carpeta del Vault, vuelve a listarla y muestra el error si hubo.
+    fn vault_change(&mut self, change: impl FnOnce(&std::path::Path) -> Result<(), String>) {
+        let Some(dir) = self.vault_dir() else { return };
+        let result = change(&dir);
+        if let Some(s) = self.children.iter_mut().find_map(|c| if let ChildKind::Vault(s) = &mut c.kind { Some(s) } else { None }) {
+            s.set_entries(vault::list(&dir));
+            s.set_message(&result.err().unwrap_or_default());
+        }
+    }
+
+    fn handle_vault_event(&mut self, id: WindowId, event: VaultEvent) {
+        let Some(dir) = self.vault_dir() else { return };
+        match event {
+            VaultEvent::DragWindow => self.drag_child(id),
+            VaultEvent::Minimize => self.minimize_all(),
+            VaultEvent::Close => self.close_child(id),
+            VaultEvent::Explorer => open_folder(&dir),
+            VaultEvent::Up => {
+                if let Some(s) = self.children.iter_mut().find_map(|c| if let ChildKind::Vault(s) = &mut c.kind { Some(s) } else { None }) {
+                    s.folder.pop();
+                }
+                self.vault_change(|_| Ok(()));
+            }
+            VaultEvent::Open(name) => {
+                let path = dir.join(&name);
+                if path.is_dir() {
+                    if let Some(s) = self.children.iter_mut().find_map(|c| if let ChildKind::Vault(s) = &mut c.kind { Some(s) } else { None }) {
+                        s.folder.push(name);
+                    }
+                    self.vault_change(|_| Ok(()));
+                } else {
+                    open_target(&path.to_string_lossy());
+                }
+            }
+            VaultEvent::Delete(name) => self.vault_change(|dir| vault::remove(dir, &name)),
+            VaultEvent::NewFolder => {
+                let label = self.loc.t("btn_new_folder");
+                let dialog = DialogScreen::prompt(self.ui_theme.clone(), "Vault", &label, &self.loc.t("new_folder_default"), &self.loc.t("btn_save"), &self.loc.t("btn_cancel"), "vault_new");
+                self.open_dialog(dialog);
+            }
+            VaultEvent::Rename(name) => {
+                let label = self.loc.t("ctx_rename");
+                let dialog = DialogScreen::prompt(self.ui_theme.clone(), "Vault", &label, &name, &self.loc.t("btn_save"), &self.loc.t("btn_cancel"), &format!("vault_rename:{name}"));
+                self.open_dialog(dialog);
+            }
+            VaultEvent::Add => {
+                if !self.choosing_sound {
+                    self.choosing_sound = true;
+                    let proxy = self.notifier();
+                    std::thread::spawn(move || proxy.send(UserEvent::VaultAdd(pick_file(0, "Todos los archivos\0*.*\0\0"))));
+                }
+            }
+        }
+    }
+
     fn launcher_import_window(&mut self) -> Option<&mut LauncherImportScreen> {
         self.children.iter_mut().find_map(|c| if let ChildKind::LauncherImport(s) = &mut c.kind { Some(s) } else { None })
     }
@@ -3081,6 +3252,10 @@ impl App {
                     self.close_child(id);
                     if tag == "offline_name" {
                         self.add_offline_account(&value);
+                    } else if tag == "vault_new" {
+                        self.vault_change(|dir| vault::new_folder(dir, &value));
+                    } else if let Some(old) = tag.strip_prefix("vault_rename:") {
+                        self.vault_change(|dir| vault::rename(dir, old, &value));
                     } else if let Some((what, name)) = tag.split_once(':') {
                         self.apply_instance_prompt(what, name, &value);
                     }
@@ -3130,6 +3305,8 @@ impl App {
                 ChildEvent::Content(e) => self.handle_content_event(id, e),
                 ChildEvent::LaunchOptions(e) => self.handle_launch_options_event(id, e),
                 ChildEvent::Backups(e) => self.handle_backups_event(id, e),
+                ChildEvent::Vault(e) => self.handle_vault_event(id, e),
+                ChildEvent::Info(e) => self.handle_info_event(id, e),
                 ChildEvent::LauncherImport(e) => match e {
                     LauncherImportEvent::DragWindow => self.drag_child(id),
                     LauncherImportEvent::Minimize => self.minimize_all(),

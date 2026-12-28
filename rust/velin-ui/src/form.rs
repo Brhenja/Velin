@@ -67,6 +67,7 @@ pub struct Form {
     pub animate: bool,
     labels: Vec<Label>,
     note: Option<Label>,
+    named: Vec<(String, Label)>,
     controls: Vec<(String, Control)>,
     focus: Option<usize>,
     /// El recuadro del foco se ve solo si se está usando el teclado.
@@ -82,7 +83,7 @@ const DOUBLE_CLICK_MS: u64 = 450;
 
 impl Form {
     pub fn new(theme: UiTheme) -> Form {
-        Form { theme, background: true, animate: false, labels: Vec::new(), note: None, controls: Vec::new(), focus: None, ring: false, pressed_button: None, dragging_text: None, caret_on: true, damage: None, last_click: None }
+        Form { theme, background: true, animate: false, labels: Vec::new(), note: None, named: Vec::new(), controls: Vec::new(), focus: None, ring: false, pressed_button: None, dragging_text: None, caret_on: true, damage: None, last_click: None }
     }
 
     // --- Armado ---
@@ -92,6 +93,15 @@ impl Form {
     }
 
     /// Un texto con todas sus opciones: tamaño, "negrita" (título) y ajuste de línea.
+    /// Un texto con nombre (gris, chico) que se puede cambiar después sin tocar los demás. Vacío lo saca.
+    pub fn set_label(&mut self, id: &str, rect: Rect, text: &str) {
+        self.named.retain(|(name, _)| name != id);
+        if !text.is_empty() {
+            self.named.push((id.to_string(), Label { rect, text: text.to_string(), muted: false, size: 12.0, bold: false, wrap: false }));
+        }
+        self.mark(rect.inset(-4.0));
+    }
+
     /// Saca un control (por ejemplo, un botón que ya no hace falta).
     pub fn remove(&mut self, id: &str) {
         if let Some(i) = self.controls.iter().position(|(name, _)| name == id) {
@@ -624,7 +634,7 @@ impl Form {
         between(canvas, text);
 
         let scale = canvas.scale();
-        for label in self.labels.iter().chain(self.note.iter()) {
+        for label in self.labels.iter().chain(self.note.iter()).chain(self.named.iter().map(|(_, l)| l)) {
             let color = if label.muted { self.theme.text.mix(self.theme.bg, 0.45) } else { self.theme.text };
             let font = if label.bold { fonts.ui } else { fonts.plain };
             let lines: Vec<String> = if label.wrap {

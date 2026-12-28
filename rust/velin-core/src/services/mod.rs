@@ -45,6 +45,7 @@ pub mod sound;
 pub mod system_info;
 pub mod themes;
 pub mod time_util;
+pub mod vault;
 pub mod version_compare;
 pub mod zip_util;
 

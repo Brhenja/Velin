@@ -73,6 +73,7 @@ fn action_of(id: &str) -> Option<Action> {
 /// Las opciones del clic derecho sobre una instancia.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MenuAction {
+    Information,
     LaunchOptions,
     ChangeVersion,
     CheckModUpdates,
@@ -88,7 +89,8 @@ pub enum MenuAction {
 }
 
 /// El menú, en orden (`None` = separador), con la clave de idioma de cada texto.
-pub const MENU: [(Option<(MenuAction, &str)>, &str); 15] = [
+pub const MENU: [(Option<(MenuAction, &str)>, &str); 16] = [
+    (Some((MenuAction::Information, "btn_info")), "Información..."),
     (Some((MenuAction::LaunchOptions, "ctx_launch_options")), "Opciones de lanzamiento..."),
     (Some((MenuAction::ChangeVersion, "ctx_change_version")), "Cambiar versión / loader..."),
     (Some((MenuAction::CheckModUpdates, "btn_check_updates")), "Revisar actualizaciones de mods"),
