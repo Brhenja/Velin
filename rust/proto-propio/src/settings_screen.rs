@@ -131,6 +131,8 @@ pub enum SettingsEvent {
     LanguageChanged,
     OpenUrl(String),
     OpenDataFolder,
+    /// Mirar si hay una versión nueva de Velin.
+    CheckUpdates,
     /// Cambió algo del sonido: se aplica y se guarda en el acto.
     SoundChanged,
     /// Abrir el diálogo para elegir un WAV.
@@ -350,7 +352,7 @@ impl SettingsScreen {
         about.add_text(px(0.0, 0.0, 456.0, 30.0), &format!("Velin {}", app_info::VERSION), 18.0, false, true, false);
         about.add_text(px(0.0, 36.0, 456.0, 24.0), &loc.t("lbl_credit"), 11.0, true, false, true);
         links.push(Link { section: SECTION_ABOUT, rect: px(0.0, 62.0, 456.0, 20.0), text: format!("GitHub: {}", app_info::REPO_URL), url: app_info::REPO_URL.to_string(), hovered: false });
-        about.add(ID_UPDATE_BTN, disabled_button(px(0.0, 96.0, 220.0, 30.0), &loc.t("btn_check_launcher_updates")));
+        about.add(ID_UPDATE_BTN, Control::Button(Button::new(px(0.0, 96.0, 220.0, 30.0), &loc.t("btn_check_launcher_updates"), ButtonStyle::Normal).with_font_size(13.0)));
         about.add_text(px(0.0, 136.0, 450.0, 64.0), &loc.t("lbl_about_disclaimer"), 11.0, true, false, true);
 
         // ───── Lo de siempre: la lista de secciones y los botones de abajo ─────
@@ -708,6 +710,7 @@ impl SettingsScreen {
                         cache::clear(&self.paths.cache_dir());
                         self.refresh_cache_text();
                     }
+                    ID_UPDATE_BTN => out.push(SettingsEvent::CheckUpdates),
                     ID_SOUND_1 => {
                         self.set_sound_path("");
                         out.push(SettingsEvent::SoundChanged);
@@ -1313,9 +1316,9 @@ mod tests {
         s.select_section(SECTION_ABOUT);
         let link = px(0.0, 62.0, 456.0, 20.0);
         assert_eq!(fx.click(&mut s, link.x + 20.0, link.y + 8.0), vec![SettingsEvent::OpenUrl(app_info::REPO_URL.to_string())]);
-        // El botón de buscar actualizaciones todavía no anda (no hay servicio de actualización en la 2.0).
+        // El botón de buscar actualizaciones pide la búsqueda.
         let update = px(0.0, 96.0, 220.0, 30.0);
-        assert!(fx.click(&mut s, update.x + 10.0, update.y + 15.0).is_empty());
+        assert_eq!(fx.click(&mut s, update.x + 10.0, update.y + 15.0), vec![SettingsEvent::CheckUpdates]);
         // Contenido: el enlace de CurseForge.
         s.select_section(3);
         let cf = px(0.0, 112.0, 456.0, 18.0);

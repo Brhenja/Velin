@@ -21,7 +21,7 @@ use proto_propio::version_screen::{VersionEvent, VersionScreen, VERSIONS_SIZE};
 use velin_core::services::mod_browser::{self, SearchPage, SearchRequest, VersionChoice};
 use velin_core::services::mod_installer::{self, CurseForge, Modrinth, UpdateInfo};
 use velin_core::services::launcher_import::{self, ImportCandidate};
-use velin_core::services::{backups, content_installer, modpack_installer, shortcut, vault};
+use velin_core::services::{app_info, backups, content_installer, modpack_installer, shortcut, update_check, vault};
 use velin_core::services::project_details::{self, ProjectDetails};
 use velin_core::services::mods;
 use proto_propio::dialogs::{DialogEvent, DialogScreen};
@@ -239,6 +239,8 @@ enum UserEvent {
     LauncherFolder(Option<String>),
     /// Terminó de importar desde otro launcher: las instancias nuevas y los errores.
     LauncherImported(Vec<String>, Vec<String>),
+    /// Respuesta de la búsqueda de versiones nuevas de Velin (`true` = la pidió la persona: se contesta aunque no haya nada).
+    UpdateChecked(Result<Option<update_check::NewVersion>, String>, bool),
     /// Se cerró el diálogo de agregar un archivo al Vault.
     VaultAdd(Option<String>),
     /// El tamaño en disco de la instancia de la ventana de información.
@@ -1240,6 +1242,32 @@ impl App {
                 }
                 self.screen.set_status(text);
             }
+            UserEvent::UpdateChecked(result, asked) => match result {
+                Ok(Some(new)) => {
+                    if asked {
+                        if let Some(s) = self.settings_mut() {
+                            s.set_message("");
+                        }
+                    }
+                    let message = format!("{}\n{}", self.loc.t("upd_available").replace("{0}", &new.version), self.loc.t("upd_current").replace("{0}", app_info::VERSION));
+                    let dialog = DialogScreen::confirm(self.ui_theme.clone(), &self.loc.t("upd_title"), &message, &self.loc.t("upd_open_page"), &self.loc.t("upd_later"), &format!("open_url:{}", new.page_url));
+                    self.open_dialog(dialog);
+                }
+                // Al arrancar, sin novedades o sin internet no se molesta.
+                Ok(None) if asked => {
+                    let text = self.loc.t("upd_up_to_date").replace("{0}", app_info::VERSION);
+                    if let Some(s) = self.settings_mut() {
+                        s.set_message(&text);
+                    }
+                }
+                Err(e) if asked => {
+                    let text = self.loc.t("upd_check_failed").replace("{0}", &e);
+                    if let Some(s) = self.settings_mut() {
+                        s.set_message(&text);
+                    }
+                }
+                _ => {}
+            },
             UserEvent::VaultAdd(path) => {
                 self.choosing_sound = false;
                 if let Some(path) = path {
@@ -2157,6 +2185,13 @@ impl App {
                         });
                     }
                 }
+                SettingsEvent::CheckUpdates => {
+                    let text = self.loc.t("upd_title");
+                    if let Some(s) = self.settings_mut() {
+                        s.set_message(&format!("{text}..."));
+                    }
+                    self.check_updates(true);
+                }
                 SettingsEvent::DragWindow => self.drag_child(id),
                 SettingsEvent::Minimize => self.minimize_all(),
                 SettingsEvent::Close => {
@@ -2994,6 +3029,11 @@ impl App {
         }
     }
 
+    fn check_updates(&self, asked: bool) {
+        let (client, proxy) = (HttpClient::from_settings(&self.app_settings), self.notifier());
+        std::thread::spawn(move || proxy.send(UserEvent::UpdateChecked(update_check::check(&client), asked)));
+    }
+
     fn launcher_import_window(&mut self) -> Option<&mut LauncherImportScreen> {
         self.children.iter_mut().find_map(|c| if let ChildKind::LauncherImport(s) = &mut c.kind { Some(s) } else { None })
     }
@@ -3653,6 +3693,9 @@ impl ApplicationHandler<UserEvent> for App {
         win.window.request_redraw();
         self.main = Some(win);
         self.context = Some(context);
+        if self.app_settings.check_updates_on_start {
+            self.check_updates(false);
+        }
         // Abierto desde un acceso directo: elige esa instancia y la juega.
         if let Some(name) = self.auto_play.take() {
             if self.all_instances.iter().any(|i| i.name == name) {
